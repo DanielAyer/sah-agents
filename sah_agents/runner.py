@@ -1,0 +1,223 @@
+"""The Zenoh wrapper: puts one agent on the SaH trunk and keeps it there.
+
+    sah-agents run simon
+
+The runner registers the agent with SaH as a text app (kind "agent"), holds
+its liveliness token, takes whole messages off its inbox one at a time, hands
+each to the agent, and sends the reply. If SaH restarts (it forgets every
+app) the runner notices and registers again.
+
+Agents never touch Zenoh themselves. They get an AgentContext:
+
+    ctx.name                 this agent's name
+    ctx.cfg                  the whole config
+    ctx.store                LangGraph store (long-term memory)
+    ctx.own("notes")         ("agent", <name>, "notes"): this agent's silo
+    ctx.shared("calendar")   ("shared", "calendar"): every agent's common space
+    ctx.checkpointer         LangGraph checkpointer (conversation threads)
+    ctx.db("nidavellir")     psycopg pool for a named Postgres connection
+    ctx.directory()          who is on the trunk: [{"name", "format", "kind"}]
+    ctx.send(to, text)       send a text message through SaH
+    ctx.session              the raw Zenoh session (for extra channels)
+"""
+
+from __future__ import annotations
+
+import logging
+import queue
+import threading
+import time
+
+from . import config as config_mod
+from . import db as db_mod
+from .envelope import Incoming, unwrap
+
+log = logging.getLogger("sah_agents.runner")
+
+
+class AgentContext:
+    def __init__(self, name: str, cfg: dict, session, store, checkpointer) -> None:
+        self.name, self.cfg, self.session = name, cfg, session
+        self.store, self.checkpointer = store, checkpointer
+        self.prefix = cfg["sah"]["prefix"]
+        self.trunk = None            # the SaH TrunkApp; set by the runner
+        self._send_lock = threading.Lock()
+
+    # --- storage -------------------------------------------------------------------
+    def own(self, *parts: str) -> tuple[str, ...]:
+        return ("agent", self.name, *parts)
+
+    @staticmethod
+    def shared(*parts: str) -> tuple[str, ...]:
+        return ("shared", *parts)
+
+    def db(self, name: str):
+        return db_mod.pool(self.cfg, name)
+
+    # --- trunk ---------------------------------------------------------------------
+    def directory(self) -> list[dict]:
+        from switchboard_at_home.client import directory
+        return directory(self.session, self.prefix)
+
+    def send(self, to: str, text: str) -> str:
+        if self.trunk is None:
+            raise RuntimeError("not registered with SaH")
+        with self._send_lock:
+            return self.trunk.send(to, text)
+
+
+class Agent:
+    """Subclass this. handle() returns the reply text, or None to say nothing."""
+
+    name = "agent"
+    description = ""
+
+    def __init__(self, ctx: AgentContext) -> None:
+        self.ctx = ctx
+
+    def start(self) -> None:
+        """Called once after the agent is on the trunk (open extra channels here)."""
+
+    def handle(self, msg: Incoming) -> str | None:
+        raise NotImplementedError
+
+    def stop(self) -> None:
+        """Called once at shutdown."""
+
+
+class Runner:
+    def __init__(self, cfg: dict, agent_cls: type[Agent], session=None, memory=None) -> None:
+        from switchboard_at_home.zenoh_session import open_session
+
+        self.cfg = cfg
+        self._own_session = session is None
+        self.session = session or open_session(config_mod.sah_cfg(cfg))
+        store, saver = memory or db_mod.open_memory(cfg)
+        self.ctx = AgentContext(agent_cls.name, cfg, self.session, store, saver)
+        self.agent = agent_cls(self.ctx)
+        self._stop = threading.Event()
+        self._registered = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    # --- registration --------------------------------------------------------------
+    def _register(self) -> None:
+        from switchboard_at_home.client import TrunkApp
+
+        old, self.ctx.trunk = self.ctx.trunk, None
+        if old is not None:
+            try:
+                old.close()       # drop the old liveliness token first...
+            except Exception:  # noqa: BLE001
+                pass
+            time.sleep(0.5)       # ...so SaH sees it go before the new one appears
+        self.ctx.trunk = TrunkApp(self.session, self.ctx.prefix, self.agent.name, "text",
+                                  kind="agent")
+        self._registered.set()
+        log.info("%s is on the trunk", self.agent.name)
+
+    def _on_trunk(self) -> bool:
+        try:
+            return any(a["name"] == self.agent.name for a in self.ctx.directory())
+        except Exception:  # noqa: BLE001
+            return False
+
+    # --- main loop ------------------------------------------------------------------
+    def start(self) -> "Runner":
+        """Register (retrying until SaH answers), start the agent, start the loop."""
+        while not self._stop.is_set():
+            try:
+                self._register()
+                break
+            except Exception as exc:  # noqa: BLE001
+                log.warning("could not register %s: %s; retrying in 5 s", self.agent.name, exc)
+                self._stop.wait(5)
+        self.agent.start()
+        self._thread = threading.Thread(target=self._loop, name=f"{self.agent.name}-loop",
+                                        daemon=True)
+        self._thread.start()
+        return self
+
+    def _loop(self) -> None:
+        recheck = float(self.cfg["sah"]["recheck_s"])
+        next_check = time.monotonic() + recheck
+        while not self._stop.is_set():
+            trunk = self.ctx.trunk
+            if trunk is None:
+                self._retry_register()
+                continue
+            self._drain_notices(trunk)
+            if time.monotonic() >= next_check:
+                next_check = time.monotonic() + recheck
+                if not self._on_trunk():
+                    log.warning("%s is missing from SaH's directory; registering again",
+                                self.agent.name)
+                    self._retry_register()
+                    continue
+            try:
+                received = trunk.messages.get(timeout=0.5)
+            except queue.Empty:
+                continue
+            self._handle(received)
+
+    def _retry_register(self) -> None:
+        try:
+            self._register()
+        except Exception as exc:  # noqa: BLE001
+            log.warning("re-register failed: %s; retrying in 5 s", exc)
+            self.ctx.trunk = None
+            self._stop.wait(5)
+
+    def _drain_notices(self, trunk) -> None:
+        while True:
+            try:
+                n = trunk.notices.get_nowait()
+            except queue.Empty:
+                return
+            event = n.get("event")
+            if event == "error":
+                log.warning("SaH: %s", n.get("reason"))
+            elif event == "shutdown":
+                log.info("SaH is shutting down; will register again when it is back")
+                self.ctx.trunk = None
+                try:
+                    trunk.close()
+                except Exception:  # noqa: BLE001
+                    pass
+                self._stop.wait(3)
+                return
+
+    def _handle(self, received) -> None:
+        msg = unwrap(received.sender, received.text)
+        log.info("%s <- %s%s: %s", self.agent.name, msg.sender,
+                 f" (for {msg.reply_to})" if msg.reply_to != msg.sender else "", msg.text)
+        try:
+            reply = self.agent.handle(msg)
+        except Exception:  # noqa: BLE001
+            log.exception("%s failed on a message from %s", self.agent.name, msg.sender)
+            reply = f"Sorry, {self.agent.name} hit an error with that."
+        if reply:
+            try:
+                self.ctx.send(msg.reply_to, reply)
+            except Exception as exc:  # noqa: BLE001
+                log.warning("could not send reply to %s: %s", msg.reply_to, exc)
+
+    def stop(self) -> None:
+        self._stop.set()
+        if self._thread:
+            self._thread.join(3)
+        try:
+            self.agent.stop()
+        finally:
+            if self.ctx.trunk is not None:
+                self.ctx.trunk.close()
+            if self._own_session:
+                self.session.close()
+
+    def run_forever(self) -> None:
+        self.start()
+        try:
+            threading.Event().wait()
+        except KeyboardInterrupt:
+            pass
+        finally:
+            self.stop()

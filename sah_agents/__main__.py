@@ -1,0 +1,140 @@
+"""sah-agents command line.
+
+    sah-agents run simon                     put an agent on the trunk (Ctrl-C to stop)
+    sah-agents list                          the agents this install knows
+    sah-agents check                         Zenoh/SaH, Ollama and every database
+    sah-agents message --from me "text"      leave the user a message (simon's mailbox)
+    sah-agents config show|path|get KEY|set KEY VALUE
+    sah-agents config add|remove KEY ITEM    edit a list, e.g. simon.unresolved_replies
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import sys
+
+from . import config as config_mod
+
+
+def _cmd_run(cfg, args) -> int:
+    from .agents import load
+    from .runner import Runner
+
+    Runner(cfg, load(args.agent)).run_forever()
+    return 0
+
+
+def _cmd_list(cfg, args) -> int:
+    from .agents import AGENTS, load
+
+    for name in sorted(AGENTS):
+        print(f"{name:12} {load(name).description}")
+    return 0
+
+
+def _cmd_check(cfg, args) -> int:
+    from . import db, llm
+
+    ok_all = True
+
+    def show(label, ok, detail):
+        nonlocal ok_all
+        ok_all &= ok
+        print(f"{'ok  ' if ok else 'FAIL'} {label:18} {detail}")
+
+    try:
+        from switchboard_at_home.client import directory
+        from switchboard_at_home.zenoh_session import open_session
+    except ImportError:
+        show("switchboard-at-home", False, "code not found: run ./install.sh again")
+    else:
+        try:
+            session = open_session(config_mod.sah_cfg(cfg))
+            try:
+                apps = directory(session, cfg["sah"]["prefix"])
+                show("SaH", True, f"{len(apps)} app(s) registered: "
+                     + (", ".join(a["name"] for a in apps) or "none"))
+            except Exception as exc:  # noqa: BLE001
+                show("SaH", False, str(exc))
+            finally:
+                session.close()
+        except Exception as exc:  # noqa: BLE001
+            show("Zenoh", False, str(exc))
+    show("Ollama", *llm.check(cfg))
+    for name, ok, detail in db.check(cfg):
+        label = f"db {name}" + (" (store)" if name == cfg["db"]["store"] else "")
+        show(label, ok or detail == "not configured" and name != cfg["db"]["store"], detail)
+    return 0 if ok_all else 1
+
+
+def _cmd_message(cfg, args) -> int:
+    from switchboard_at_home.zenoh_session import open_session
+
+    session = open_session(config_mod.sah_cfg(cfg))
+    try:
+        session.put(cfg["simon"]["mailbox_key"],
+                    json.dumps({"from": args.sender, "text": " ".join(args.text),
+                                "urgent": args.urgent}))
+    finally:
+        session.close()
+    print("Left.")
+    return 0
+
+
+def _cmd_config(cfg, args) -> int:
+    if args.action == "path":
+        print(config_mod.config_path())
+    elif args.action == "show":
+        print(json.dumps(cfg, indent=2))
+    elif args.action == "get":
+        print(json.dumps(config_mod.get(cfg, args.key)))
+    elif args.action == "set":
+        value = config_mod.set_value(args.key, args.value)
+        print(f"{args.key} = {json.dumps(value)}")
+    elif args.action in ("add", "remove"):
+        items = config_mod.edit_list(args.key, args.value, add=args.action == "add")
+        print(f"{args.key} = {json.dumps(items, indent=2)}")
+    return 0
+
+
+def main(argv=None) -> int:
+    p = argparse.ArgumentParser(prog="sah-agents", description=__doc__,
+                                formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("-v", "--verbose", action="store_true")
+    sub = p.add_subparsers(dest="cmd", required=True)
+    r = sub.add_parser("run", help="put an agent on the trunk")
+    r.add_argument("agent")
+    sub.add_parser("list", help="list agents")
+    sub.add_parser("check", help="check Zenoh/SaH, Ollama and databases")
+    m = sub.add_parser("message", help="leave the user a message")
+    m.add_argument("--from", dest="sender", default="sah-agents")
+    m.add_argument("--urgent", action="store_true")
+    m.add_argument("text", nargs="+")
+    c = sub.add_parser("config", help="show or change settings")
+    c.add_argument("action", choices=["show", "path", "get", "set", "add", "remove"])
+    c.add_argument("key", nargs="?")
+    c.add_argument("value", nargs="?")
+    args = p.parse_args(argv)
+
+    logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO,
+                        format="%(asctime)s %(name)s: %(message)s", datefmt="%H:%M:%S")
+    for noisy in ("httpx", "zenoh"):
+        logging.getLogger(noisy).setLevel(logging.WARNING)
+    if args.cmd == "config" and args.action in ("get", "set", "add", "remove") and not args.key:
+        p.error(f"config {args.action} needs a KEY")
+    if args.cmd == "config" and args.action in ("set", "add", "remove") and args.value is None:
+        p.error(f"config {args.action} needs a VALUE")
+    cfg = config_mod.load()
+    handler = {"run": _cmd_run, "list": _cmd_list, "check": _cmd_check,
+               "message": _cmd_message, "config": _cmd_config}[args.cmd]
+    try:
+        return handler(cfg, args)
+    except (RuntimeError, KeyError, ValueError) as exc:
+        print(f"sah-agents: {exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

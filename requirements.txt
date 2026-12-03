@@ -1,0 +1,5 @@
+langgraph>=1.0
+langgraph-checkpoint-postgres>=3.0
+langchain-ollama>=1.0
+psycopg[binary,pool]>=3.2
+eclipse-zenoh>=1.10,<2
