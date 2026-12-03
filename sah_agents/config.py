@@ -32,13 +32,71 @@ DEFAULTS: dict[str, Any] = {
     },
     "ollama": {
         "base_url": "http://localhost:11434",
-        "model": "qwen3:14b",
+        # One model for every agent; two requests at a time (num_parallel) so a short
+        # task never waits behind a long one. qwen3:8b x 2 slots ~ 9 GB of the 16 GB GPU.
+        "model": "qwen3:8b",
         "temperature": 0.2,
         "num_ctx": 8192,
         # Thinking mode off: replies are spoken, so latency matters more.
         "reasoning": False,
         # Keep the model loaded between turns.
         "keep_alive": "30m",
+        # Server settings, written into Ollama's systemd drop-in by install.sh --service.
+        "num_parallel": 2,
+        "max_loaded_models": 1,
+        # Hardening for ollama.service (install.sh --service). It already runs as the
+        # `ollama` user; this confines it to its own directory and the GPU devices.
+        "harden": True,
+        # The ollama user's home; models live in <home>/.ollama. Its only writable place.
+        "home": "/usr/share/ollama",
+        # "internet": public addresses + localhost (needed to pull models), no LAN.
+        # "local":    localhost only (pull models first, or switch back to pull).
+        "network": "internet",
+    },
+    "service": {
+        # Where install.sh --service puts things (outside /home: services can't see it).
+        "user": "sah-agents",
+        "app_dir": "/opt/sah-agents",
+        "config": "/etc/sah-agents/config.toml",
+        # The pool: agents.slice holds Ollama and every agent. Together they never
+        # exceed this. CPUs 0-5 (three P-cores) are left to you.
+        "pool_cpus": "6-19",
+        "pool_cpu_quota": "1000%",      # 10 cores' worth of time
+        "pool_memory_max": "24G",
+        # Inside the pool: Ollama on P-cores 6-11, agents on E-cores 12-19.
+        # Weights split CPU time between the two only when both want more.
+        "llm_cpus": "6-11",
+        "llm_weight": 100,
+        "agent_cpus": "12-19",
+        "agent_weight": 100,
+    },
+    # Per-agent profile: every key falls back to [agent_defaults].
+    #   network  "local"     localhost + the Zenoh router(s) in zenoh.connect
+    #            "lan"       local + the hosts in allow
+    #            "internet"  lan + public addresses (the rest of the LAN stays blocked)
+    #   allow    LAN hostnames or IPs this agent may reach (resolved at install time)
+    #   memory   hard memory cap (MemoryMax)
+    #   cpu      CPU ceiling (CPUQuota, e.g. "200%"); "" = may use the whole agent pool
+    #   weight   CPU priority under contention (CPUWeight, default 100)
+    #   lane     "interactive" or "background": background LLM calls run one at a
+    #            time across all agents, so one Ollama slot is always free for you
+    "agent_defaults": {
+        "network": "local",
+        "allow": [],
+        "memory": "1G",
+        "cpu": "",
+        "weight": 100,
+        "lane": "interactive",
+    },
+    "guide": {
+        # Where morals.md, user_guidelines.md and defaults.md live.
+        # "" = a "guide" folder next to the config file in use.
+        "dir": "",
+        # Time zone for the date and time every agent is told ("" = the system's).
+        "timezone": "",
+    },
+    "agents": {
+        "simon": {"network": "lan", "allow": ["nidavellir"], "weight": 200},
     },
     "db": {
         # Which connection holds the LangGraph store and checkpoints.
@@ -62,8 +120,19 @@ DEFAULTS: dict[str, Any] = {
             "Sorry, who was that for?",
             "Start with a name, please.",
         ],
-        # Forget the sticky destination after this many idle seconds (0 = never).
+        # Release the sticky target after this many idle seconds (0 = never).
         "sticky_timeout_s": 300,
+        # Said anywhere in an utterance, this releases the sticky target.
+        "release_phrase": "dan out",
+        # A word right before the release phrase (or first in an utterance) that makes
+        # what follows plain text. STT may spell "sic" as "sick": test before adding it.
+        "literal_words": ["sic"],
+        # Played to an audio app (the phone) on release: "chirp" (the bundled
+        # sah_agents/assets/chirp.wav), "sweep" (generated), a path to a WAV
+        # (mono, 16 kHz, 16-bit), or "" for nothing.
+        "release_sound": "chirp",
+        # Sent to a text app on release ("" = nothing).
+        "release_text": "",
         # Zenoh key where any agent or script can leave a message for the user.
         "mailbox_key": "sah-agents/simon/mailbox",
         # The user's app name on SaH. Empty = learn it from whoever talks to simon.
@@ -82,10 +151,16 @@ def defaults() -> dict[str, Any]:
     return copy.deepcopy(DEFAULTS)
 
 
+SERVICE_CONFIG = Path("/etc/sah-agents/config.toml")
+
+
 def config_path() -> Path:
+    """$SAH_AGENTS_CONFIG, else the services' file if installed, else your own."""
     override = os.environ.get("SAH_AGENTS_CONFIG")
     if override:
         return Path(override)
+    if SERVICE_CONFIG.exists():
+        return SERVICE_CONFIG
     base = os.environ.get("XDG_CONFIG_HOME") or str(Path.home() / ".config")
     return Path(base) / "sah-agents" / "config.toml"
 
@@ -189,6 +264,17 @@ def _dump_toml(data: dict, prefix: str = "") -> str:
     for k, v in tables:
         out.append(_dump_toml(v, f"{prefix}.{k}" if prefix else k))
     return "\n".join(out)
+
+
+def agent_profile(cfg: dict, name: str) -> dict:
+    """[agent_defaults] overlaid with [agents.<name>]."""
+    profile = copy.deepcopy(cfg["agent_defaults"])
+    profile.update(cfg.get("agents", {}).get(name, {}))
+    if profile["network"] not in ("local", "lan", "internet"):
+        raise ValueError(f"agents.{name}.network must be local, lan or internet")
+    if profile["lane"] not in ("interactive", "background"):
+        raise ValueError(f"agents.{name}.lane must be interactive or background")
+    return profile
 
 
 def sah_cfg(cfg: dict) -> dict:

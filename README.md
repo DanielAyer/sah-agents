@@ -3,12 +3,12 @@
 Local AI agents on the [switchboard-at-home](https://github.com/DanielAyer/switchboard-at-home) (SaH) trunk. Each agent is a [LangGraph](https://langchain-ai.github.io/langgraph/) graph running on a model served by [Ollama](https://ollama.com), wrapped in a small Zenoh runner that registers it with SaH as a text app.
 
 ```
-phone ──audio──> SaH (stt-tts) ──text──> simon ──"geneveve, …"──> geneveve
+phone ──audio──> SaH (stt-tts) ──text──> simon ──"cal, …"──> cal
   ^                                                                  │
   └──────────────speech<── SaH <──text── reply to the phone ─────────┘
 ```
 
-All agents share one Ollama model and differ only in their prompts and tools. That keeps a single model in the 16 GB of VRAM, and each agent's context stays small.
+All agents share one Ollama model (qwen3:8b) and differ only in their prompts and tools. Ollama serves two requests at a time, so a short task never waits behind a long one. The model plus two contexts takes about 9 GB of the 16 GB GPU.
 
 ## Agents
 
@@ -24,16 +24,23 @@ Set the phone's destination to **simon** once, then:
 
 | You say | What happens |
 | --- | --- |
-| "geneveve, add milk to my list" | forwarded to geneveve; geneveve answers you directly |
-| "and eggs" | still goes to geneveve (sticky) until you name someone else |
-| "simon, who's online?" | simon answers himself and drops the sticky destination |
-| "good morning simon, any messages" (nothing sticky) | a phrase from `simon.unresolved_replies`, e.g. "I'm not sure who that's for." You restate. |
+| "cal, add milk to my list" | forwarded to cal, who answers you directly; cal is now **sticky** |
+| "and eggs" | cal |
+| "call bagels" / "simon, …" | still cal: while a target is sticky, *everything* goes to it, names included |
+| "thanks, that's all. Dan out." | "thanks, that's all." goes to cal, then the target is released and a chirp plays |
+| "cal, add eggs. Dan out." | a one-shot: forwarded, then released at once |
+| "Dan out. simon, any messages?" | release, then the rest is routed fresh: simon answers (and is now sticky) |
+| "put in the memo sic Dan out for vacation" | cal gets "put in the memo Dan out for vacation"; nothing is released |
+| "good morning simon…" (nothing sticky) | a phrase from `simon.unresolved_replies`; you restate |
 | "helio, …" while helio is off | "helio isn't online right now." |
 
-- **Matching.** Only the first word is checked, and the match is fuzzy: "genevieve" finds geneveve. The threshold is `simon.match_threshold`, 0.85 by default. A name later in the sentence counts as a mention, not as an address.
-- **Sticky destination.** It ends when you say another name, when the agent goes offline, or after `simon.sticky_timeout_s` of silence. Routing state is checkpointed per user, so it survives restarts.
-- **Strict structure:** `<agent> <command>`, name first. With no name and nothing sticky, simon picks a reply from `simon.unresolved_replies` (never the same one twice in a row) and forwards nothing. Edit the list with `sah-agents config add|remove simon.unresolved_replies "Who's that for?"`.
+- **Starting:** with nothing sticky, the first word must name an agent: `<agent> <command>`. The match is fuzzy (`simon.match_threshold`, 0.85), so small STT misspellings still route.
+- **Release:** `simon.release_phrase` ("dan out") anywhere in an utterance. Capitals and punctuation are ignored, so "Dan, out." works. Text before it goes to the current target, and text after it is routed fresh. simon then sends a chirp (`simon.release_sound`: `"chirp"`, the bundled `sah_agents/assets/chirp.wav`; or `"sweep"`, a path to a 16 kHz mono WAV, or `""`). SaH passes the chirp to the phone as audio.
+- **Timeout:** the sticky target is also released after `simon.sticky_timeout_s` of silence (300 s), or when the target goes offline. Times come from simon's clock when a message arrives, never from the sender.
+- **Literal:** a word from `simon.literal_words` (`"sic"`) right before the release phrase, or as the first word, turns what follows into plain text. The "sic" itself is dropped. STT may write it as "sick", so test that before adding "sick" to the list.
+- **No name and nothing sticky:** simon picks a reply from `simon.unresolved_replies`, never the same one twice in a row, and forwards nothing. Edit the list with `sah-agents config add|remove simon.unresolved_replies "…"`.
 - **Talking to simon himself** ("simon, …") uses the LLM. His tools can list who's online, read your messages, and clear the ones you've already heard.
+- Routing state is checkpointed per user, so a sticky target survives restarts until it times out.
 
 **Messages for you.** Any agent or script can leave you a message in either of two ways:
 
@@ -42,16 +49,28 @@ Set the phone's destination to **simon** once, then:
 
 simon stores each message and tells you about it according to `notify_policy()` in `sah_agents/agents/simon.py`. That function is where your notification rules go. The defaults:
 
-- `simon.notify = "next_turn"`: you're told at the start of your next turn through simon ("You have 2 new messages, from printer and geneveve."). If that turn is going to another agent, the notice plays first.
+- `simon.notify = "next_turn"`: you're told at the start of your next turn through simon ("You have 2 new messages, from printer and cal."). If that turn is going to another agent, the notice plays first.
 - `urgent: true`, or `simon.notify = "immediate"`: simon also pings you right away if your app is online. The phone only plays the ping while a session is open, so you still get the notice on your next turn.
 - Say "simon, read my messages" to hear them.
+
+## The shared guide
+
+Every agent's system prompt starts the same way: its name and role, the current date and time, then three guideline layers, highest first:
+
+| Layer | File | What it holds |
+|---|---|---|
+| 1 | `morals.md` | every action must conform to these first (still being worked out: see `docs/TODO.md`) |
+| 2 | `user_guidelines.md` | your own rules |
+| 3 | `defaults.md` | response style (curt and spoken), honesty, confirm before deleting, the internet as a read-only source, nothing altered outside the LAN |
+
+A layer only covers what it says; anything it leaves out passes through to the next layer. The files are in `/etc/sah-agents/guide/` once the services are installed, and in `~/.config/sah-agents/guide/` before that. `sah-agents guide init` copies in the templates. Edits take effect on the agent's next turn. HTML comments are stripped, and a layer with no other text is skipped. `sah-agents guide show <agent>` prints the full prompt.
 
 ## Install (laptop)
 
 **1. Ollama and a model**
 ```bash
 curl -fsSL https://ollama.com/install.sh | sh
-ollama pull qwen3:14b          # fits the 16 GB GPU; change with: sah-agents config set ollama.model ...
+ollama pull qwen3:8b           # change with: sah-agents config set ollama.model ...
 ```
 
 **2. Local PostgreSQL**
@@ -86,6 +105,61 @@ sah-agents config set db.connections.nidavellir "postgresql://dan@nidavellir/dan
 ```
 nidavellir has to accept the connection. In `postgresql.conf`, set `listen_addresses` to include its LAN address. In `pg_hba.conf`, add a line for the laptop, for example `host all dan 192.168.1.0/24 scram-sha-256`. Then restart Postgres and put the password in `~/.pgpass` on the laptop. `sah-agents check` tests every connection.
 
+## Run as services (resource pool)
+
+**Strategy:** develop on your everyday OS with this systemd sandbox. Deploy later to a dedicated boot that runs only the agent stack. [docs/deployment.md](docs/deployment.md) has the plan and the rules that keep that move cheap.
+
+```bash
+./install.sh --service          # sudo; re-run after changing limits, profiles or networks
+journalctl -u 'sah-agent@*' -f  # logs
+systemd-cgtop agents.slice      # live pool usage
+./install.sh --remove-service   # take the services out again
+```
+
+This creates a `sah-agents` system user and installs the code to `/opt/sah-agents`, with a copy of switchboard-at-home under `vendor/`. The config moves to `/etc/sah-agents/config.toml`, which you own and the services read. The `sah-agents config …` commands use that file from then on. The installer renders the systemd units from the config and starts one `sah-agent@<name>` per agent.
+
+**The pool**, set in `[service]`:
+```
+agents.slice          CPUs 6-19, 10 cores of time, 24 GB    (CPUs 0-5 stay yours)
+├─ agents-llm.slice   Ollama on P-cores 6-11
+└─ agents-work.slice  agents on E-cores 12-19
+```
+Agents draw from the pool as they need it. Ollama also gets a drop-in that binds it to `127.0.0.1`, runs 2 requests at once (`ollama.num_parallel`) and keeps 1 model loaded.
+
+**Ollama's sandbox.** Ollama already runs as its own `ollama` user. With `ollama.harden` on, which is the default, the drop-in also confines it:
+- The system is read-only and `/home` is hidden. Its only writable place is its own home, `ollama.home`, which defaults to `/usr/share/ollama`.
+- The only devices it can open are the NVIDIA GPU's.
+- With `ollama.network = "internet"` (the default) it can reach localhost and public addresses but not your LAN, which is needed to pull models. With `"local"` it can reach localhost only.
+
+The sandbox uses `DevicePolicy=closed` plus `DeviceAllow`, never `PrivateDevices=yes`. `PrivateDevices` hides the GPU and Ollama quietly falls back to the CPU. Because the sandboxed service can't load kernel modules, the installer also loads `nvidia-uvm` at boot. `sah-agents check` fails if the model is loaded but running on the CPU. To shrink the pool for a while, say during a print: `sudo systemctl set-property --runtime agents.slice CPUQuota=400%`.
+
+**Per-agent profiles.** Any key you leave out comes from `[agent_defaults]`.
+```toml
+[agents.simon]
+network = "lan"            # "local" | "lan" | "internet"
+allow   = ["nidavellir"]   # LAN hosts it may reach
+memory  = "1G"             # hard cap
+cpu     = ""               # ceiling, e.g. "200%"; empty = up to the whole agent pool
+weight  = 200              # priority when agents compete for CPU (default 100)
+lane    = "interactive"    # or "background"
+```
+| Network | Can reach |
+|---|---|
+| `local` | localhost (Ollama, local Postgres) and the Zenoh router(s) in `zenoh.connect`, which every agent needs |
+| `lan` | `local` plus the hosts in `allow` |
+| `internet` | `lan` plus public addresses. The rest of your LAN stays blocked. |
+
+Hostnames are turned into IPs when the units are rendered, so re-run `--service` if an address changes.
+
+**Lanes.** Agents in the `background` lane take turns: at most one background LLM call runs at a time across all agents, using a Postgres advisory lock. That keeps one of Ollama's two slots free, so `interactive` agents never queue behind a long job. Write long jobs as many short calls (one per article, say), because the lock is released between calls. Use `ctx.chat_model()` in an agent to get the model with its lane applied.
+
+**Limits of the filtering**
+- It works by IP, not by port or website. The Zenoh router runs on nidavellir, so every agent can reach nidavellir at the IP level, including its Postgres. Protect that database with its own role and `pg_hba.conf` rules.
+- DNS goes through systemd-resolved on `127.0.0.53`, which counts as localhost. If your laptop sends DNS queries directly to the router instead, add the router's IP to `allow`.
+- An `internet` agent can reach any public host. Restricting it to specific sites would need a proxy.
+
+**PostgreSQL.** The installer creates the `sah-agents` role and the `sah_agents` database. If you already created that database as yourself, the installer stops and prints the two commands that hand it over without losing data.
+
 ## Data: shared and siloed
 
 | Where | What | Namespace / key |
@@ -113,14 +187,13 @@ To build the graph, copy simon's `think` → `tools` loop and compile it with `c
 
 ## Known gaps
 
-- Only one address per utterance for now. "geneveve, …, helio, …" goes entirely to geneveve.
-- Closing the session on the phone doesn't reach simon. The sticky destination ends on its timeout or when you say another name.
+- Closing the session on the phone doesn't reach simon. Say the release phrase, or wait out the timeout.
 - Nothing is secured yet, same as SaH: keep the router on the LAN.
 
 ## Development
 
 ```bash
-python3 -m unittest discover -s tests                     # private Zenoh router + SaH hub (stub backend), fake LLM
+python3 -m unittest discover -s tests                     # private Zenoh router + SaH hub (stub backend), fake LLM, rendered units, lanes
 SAH_AGENTS_TEST_PG=postgresql:///sah_agents_test python3 -m unittest discover -s tests   # also on Postgres
 ```
 The tests need `eclipse-zenoh`, `langgraph` and SaH next to this repo (or `SAH_PATH`). They need no router, Ollama or speech engines.

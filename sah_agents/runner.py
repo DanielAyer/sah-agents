@@ -16,8 +16,12 @@ Agents never touch Zenoh themselves. They get an AgentContext:
     ctx.shared("calendar")   ("shared", "calendar"): every agent's common space
     ctx.checkpointer         LangGraph checkpointer (conversation threads)
     ctx.db("nidavellir")     psycopg pool for a named Postgres connection
+    ctx.chat_model()         the shared Ollama model, gated by this agent's lane
+    ctx.system_prompt(role)  the shared guide (morals > user guidelines > defaults) + role
+    ctx.profile              this agent's [agents.<name>] profile (lane, limits)
     ctx.directory()          who is on the trunk: [{"name", "format", "kind"}]
     ctx.send(to, text)       send a text message through SaH
+    ctx.send_audio(to, pcm)  send a sound (16 kHz mono 16-bit PCM); SaH passes it through
     ctx.session              the raw Zenoh session (for extra channels)
 """
 
@@ -41,6 +45,7 @@ class AgentContext:
         self.store, self.checkpointer = store, checkpointer
         self.prefix = cfg["sah"]["prefix"]
         self.trunk = None            # the SaH TrunkApp; set by the runner
+        self.profile = config_mod.agent_profile(cfg, name)
         self._send_lock = threading.Lock()
 
     # --- storage -------------------------------------------------------------------
@@ -54,6 +59,16 @@ class AgentContext:
     def db(self, name: str):
         return db_mod.pool(self.cfg, name)
 
+    def system_prompt(self, role: str) -> str:
+        from . import guide
+        return guide.system_prompt(self.cfg, self.name, role)
+
+    def chat_model(self, model=None):
+        """The shared model (or the one given), wrapped in this agent's lane gate."""
+        from . import llm
+        return llm.Gated(model if model is not None else llm.chat_model(self.cfg),
+                         llm.lane_gate(self.cfg, self.profile["lane"]))
+
     # --- trunk ---------------------------------------------------------------------
     def directory(self) -> list[dict]:
         from switchboard_at_home.client import directory
@@ -64,6 +79,24 @@ class AgentContext:
             raise RuntimeError("not registered with SaH")
         with self._send_lock:
             return self.trunk.send(to, text)
+
+    def send_audio(self, to: str, pcm: bytes) -> str:
+        """Send audio even though the agent is a text app: SaH takes each message's
+        format from its metadata and passes audio to an audio app untouched."""
+        import secrets
+
+        from switchboard_at_home import protocol
+        if self.trunk is None:
+            raise RuntimeError("not registered with SaH")
+        frame = 640                                   # 20 ms at 16 kHz
+        pieces = [pcm[i:i + frame] for i in range(0, len(pcm), frame)] or [b""]
+        turn = secrets.token_hex(6)
+        with self._send_lock:
+            for seq, piece in enumerate(pieces):
+                self.session.put(self.trunk.keys["publisher"], piece, attachment=protocol.meta(
+                    self.name, to, "audio", turn, seq, end=seq == len(pieces) - 1,
+                    rate=protocol.AUDIO_IN_RATE))
+        return turn
 
 
 class Agent:

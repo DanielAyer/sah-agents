@@ -4,6 +4,8 @@
     sah-agents list                          the agents this install knows
     sah-agents check                         Zenoh/SaH, Ollama and every database
     sah-agents message --from me "text"      leave the user a message (simon's mailbox)
+    sah-agents service show|render DIR       the systemd units built from config
+    sah-agents guide init|show AGENT|path    the shared guide (morals > user guidelines > defaults)
     sah-agents config show|path|get KEY|set KEY VALUE
     sah-agents config add|remove KEY ITEM    edit a list, e.g. simon.unresolved_replies
 """
@@ -83,6 +85,36 @@ def _cmd_message(cfg, args) -> int:
     return 0
 
 
+def _cmd_service(cfg, args) -> int:
+    from . import service
+
+    if args.action == "show":
+        for rel, content in service.render(cfg).items():
+            print(f"### /etc/systemd/system/{rel}\n{content}")
+    else:
+        if not args.dir:
+            raise ValueError("service render needs a DIR")
+        for rel in service.write(cfg, args.dir):
+            print(rel)
+    return 0
+
+
+def _cmd_guide(cfg, args) -> int:
+    from . import guide
+
+    if args.action == "path":
+        print(guide.guide_dir(cfg))
+    elif args.action == "init":
+        made = guide.init(cfg)
+        print("\n".join(made) if made else f"Nothing to do: {guide.guide_dir(cfg)} is complete.")
+    else:
+        from .agents import load
+        name = args.agent or "simon"
+        role = getattr(__import__(load(name).__module__, fromlist=["ROLE"]), "ROLE", "")
+        print(guide.system_prompt(cfg, name, role))
+    return 0
+
+
 def _cmd_config(cfg, args) -> int:
     if args.action == "path":
         print(config_mod.config_path())
@@ -112,6 +144,12 @@ def main(argv=None) -> int:
     m.add_argument("--from", dest="sender", default="sah-agents")
     m.add_argument("--urgent", action="store_true")
     m.add_argument("text", nargs="+")
+    sv = sub.add_parser("service", help="systemd units built from config")
+    sv.add_argument("action", choices=["show", "render"])
+    sv.add_argument("dir", nargs="?")
+    gd = sub.add_parser("guide", help="the shared guide")
+    gd.add_argument("action", choices=["init", "show", "path"])
+    gd.add_argument("agent", nargs="?")
     c = sub.add_parser("config", help="show or change settings")
     c.add_argument("action", choices=["show", "path", "get", "set", "add", "remove"])
     c.add_argument("key", nargs="?")
@@ -128,7 +166,7 @@ def main(argv=None) -> int:
         p.error(f"config {args.action} needs a VALUE")
     cfg = config_mod.load()
     handler = {"run": _cmd_run, "list": _cmd_list, "check": _cmd_check,
-               "message": _cmd_message, "config": _cmd_config}[args.cmd]
+               "message": _cmd_message, "service": _cmd_service, "guide": _cmd_guide, "config": _cmd_config}[args.cmd]
     try:
         return handler(cfg, args)
     except (RuntimeError, KeyError, ValueError) as exc:

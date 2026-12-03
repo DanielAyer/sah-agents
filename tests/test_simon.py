@@ -22,7 +22,8 @@ sys.path.insert(0, os.environ.get("SAH_PATH", str(ROOT.parent / "switchboard-at-
 from langchain_core.messages import AIMessage  # noqa: E402
 
 from sah_agents import config, envelope  # noqa: E402
-from sah_agents.agents.simon import best_match, split_first  # noqa: E402
+from sah_agents import sounds  # noqa: E402
+from sah_agents.agents.simon import best_match, split_first, split_release  # noqa: E402
 
 
 class FakeModel:
@@ -48,8 +49,27 @@ class UnitTest(unittest.TestCase):
 
     def test_best_match_is_fuzzy(self):
         self.assertEqual(best_match("genevieve", {"geneveve", "simon"})[0], "geneveve")
+        self.assertGreaterEqual(best_match("call", {"cal"})[1], 0.85)   # why sticky ignores names
         self.assertGreater(best_match("genevieve", {"geneveve"})[1], 0.85)
         self.assertLess(best_match("okay", {"geneveve", "simon"})[1], 0.6)
+
+    def test_split_release(self):
+        sic = ["sic"]
+        self.assertEqual(split_release("Thanks, that's all. Dan out.", "dan out", sic),
+                         [("Thanks, that's all.", True), ("", False)])
+        self.assertEqual(split_release("Dan, out. Harold, add milk", "dan out", sic),
+                         [("", True), ("Harold, add milk", False)])
+        self.assertEqual(split_release("memo sic Dan out for vacation", "dan out", sic),
+                         [("memo Dan out for vacation", False)])
+        self.assertEqual(split_release("a dan out b DAN OUT", "dan out", sic),
+                         [("a", True), ("b", True), ("", False)])
+        self.assertEqual(split_release("no phrase here", "dan out", sic), [("no phrase here", False)])
+
+    def test_sounds(self):
+        chirp = sounds.load("chirp")                     # the bundled assets/chirp.wav
+        self.assertAlmostEqual(len(chirp) / 2 / 16000, 0.456, places=2)
+        self.assertEqual(len(sounds.load("sweep")), 16000 * 140 // 1000 * 2)
+        self.assertEqual(sounds.load(""), b"")
 
     def test_envelope(self):
         m = envelope.unwrap("simon", envelope.wrap("hi", "phone", "simon"))
@@ -121,7 +141,8 @@ class TrunkTest(unittest.TestCase):
         cls.simon = cls.runner.agent
         # The user (a text "phone" so no speech engines are needed) and a worker agent.
         cls.phone = TrunkApp(cls.session, prefix, "phone", "text", kind="user")
-        cls.gen = TrunkApp(cls.session, prefix, "geneveve", "text", kind="agent")
+        cls.gen = TrunkApp(cls.session, prefix, "cal", "text", kind="agent")
+        cls.ear = TrunkApp(cls.session, prefix, "ear", "audio", kind="user")
         time.sleep(0.5)
 
     @classmethod
@@ -129,6 +150,7 @@ class TrunkTest(unittest.TestCase):
         from sah_agents import db
         cls.phone.close()
         cls.gen.close()
+        cls.ear.close()
         cls.runner.stop()
         cls.hub.close()
         cls.session.close()
@@ -136,11 +158,11 @@ class TrunkTest(unittest.TestCase):
         db.close_all()
 
     def setUp(self):
-        for q in (self.phone.messages, self.gen.messages):
+        self.say("Dan out")                 # release whatever was sticky
+        time.sleep(0.4)
+        for q in (self.phone.messages, self.gen.messages, self.ear.messages):
             while not q.empty():
                 q.get_nowait()
-        self.say("simon, hello")          # reset the sticky destination
-        self.hear(self.phone)
 
     def say(self, text):
         self.phone.send("simon", text)
@@ -149,28 +171,82 @@ class TrunkTest(unittest.TestCase):
         msg = app.messages.get(timeout=timeout)
         return msg.sender, msg.text
 
+    def task(self, timeout=5):
+        return envelope.unwrap(*self.hear(self.gen, timeout)).text
+
     def nothing(self, app, wait=0.8):
         time.sleep(wait)
         self.assertTrue(app.messages.empty(), "expected no message")
 
     def test_routes_by_name_and_agent_replies_directly(self):
-        self.say("Genevieve, add milk to my list.")
+        self.say("Cal, add milk to my list.")
         sender, raw = self.hear(self.gen)
         m = envelope.unwrap(sender, raw)
         self.assertEqual((m.sender, m.reply_to, m.via, m.text),
                          ("simon", "phone", "simon", "add milk to my list."))
         self.gen.send(m.reply_to, "Added milk.")
-        self.assertEqual(self.hear(self.phone), ("geneveve", "Added milk."))
+        self.assertEqual(self.hear(self.phone), ("cal", "Added milk."))
 
-    def test_sticky_until_simon_is_named(self):
-        self.say("geneveve, add eggs")
-        self.hear(self.gen)
-        self.say("and also bread, mention helio")
-        self.assertEqual(envelope.unwrap(*self.hear(self.gen)).text, "and also bread, mention helio")
+    def test_sticky_takes_everything_including_names(self):
+        self.say("cal, start a shopping list")
+        self.task()
+        self.say("Call bagels")                       # sounds like cal: still just text
+        self.assertEqual(self.task(), "Call bagels")
+        self.say("Simon, are you there?")             # a name, but cal is sticky
+        self.assertEqual(self.task(), "Simon, are you there?")
+        self.nothing(self.phone)
+
+    def test_release_sends_text_before_then_routes_fresh(self):
+        self.say("cal, start a list")
+        self.task()
         self.model.script = [AIMessage("I'm here.")]
-        self.say("Simon, are you there?")
+        self.say("Thanks, that's all. Dan, out. Simon, are you there?")
+        self.assertEqual(self.task(), "Thanks, that's all.")
         self.assertEqual(self.hear(self.phone), ("simon", "I'm here."))
         self.nothing(self.gen)
+
+    def test_one_shot(self):
+        self.say("cal add eggs. Dan out.")
+        self.assertEqual(self.task(), "add eggs.")
+        self.say("and milk")                           # released: no target
+        sender, text = self.hear(self.phone)
+        self.assertIn(text, self.cfg["simon"]["unresolved_replies"])
+
+    def test_sic_keeps_the_phrase_as_text(self):
+        self.say("cal, schedule it for next Tuesday")
+        self.task()
+        self.say("Please list in the memo sic Dan out for vacation.")
+        self.assertEqual(self.task(), "Please list in the memo Dan out for vacation.")
+        self.say("and book the dentist")               # still sticky
+        self.assertEqual(self.task(), "and book the dentist")
+
+    def test_simon_can_be_sticky_too(self):
+        self.model.script = [AIMessage("Nothing new."), AIMessage("Done.")]
+        self.say("simon, any messages?")
+        self.assertEqual(self.hear(self.phone), ("simon", "Nothing new."))
+        self.say("cal can wait")                       # simon is sticky: goes to simon
+        self.assertEqual(self.hear(self.phone), ("simon", "Done."))
+        self.nothing(self.gen)
+
+    def test_timeout_releases(self):
+        self.say("cal, hello")
+        self.task()
+        old = self.simon.scfg["sticky_timeout_s"]
+        self.simon.scfg["sticky_timeout_s"] = 1
+        try:
+            time.sleep(1.3)
+            self.say("are you still there")
+            sender, text = self.hear(self.phone)
+            self.assertIn(text, self.cfg["simon"]["unresolved_replies"])
+        finally:
+            self.simon.scfg["sticky_timeout_s"] = old
+
+    def test_release_chirps_to_an_audio_app(self):
+        # The "ear" is an audio app; a text phone speaks for it through an envelope.
+        self.phone.send("simon", envelope.wrap("Dan out", reply_to="ear", via="phone"))
+        msg = self.ear.messages.get(timeout=5)
+        self.assertEqual((msg.sender, msg.rate), ("simon", 16000))
+        self.assertEqual(b"".join(msg.parts), sounds.load("chirp"))
 
     def test_unresolved_gets_a_phrase_and_nothing_is_forwarded(self):
         phrases = self.cfg["simon"]["unresolved_replies"]
@@ -181,7 +257,7 @@ class TrunkTest(unittest.TestCase):
             self.assertEqual(sender, "simon")
             self.assertIn(text, phrases)
             heard.append(text)
-        self.assertNotEqual(heard[0], heard[1])      # never the same twice in a row
+        self.assertNotEqual(heard[0], heard[1])
         self.assertNotEqual(heard[1], heard[2])
         self.nothing(self.gen)
 
@@ -196,20 +272,18 @@ class TrunkTest(unittest.TestCase):
         self.gen.send("simon", "Calendar sync failed.")     # an agent talking to simon = a message
         time.sleep(0.8)
         self.nothing(self.phone, 0)                          # next_turn: nothing pushed yet
-        # Announced before the forwarded task's reply, as its own message from simon.
-        self.say("geneveve, what's next today?")
+        self.say("cal, what's next today?")
         self.assertEqual(self.hear(self.phone),
-                         ("simon", "You have 2 new messages, from printer and geneveve."))
-        self.hear(self.gen)
-        # Read them through the LLM's tool call.
+                         ("simon", "You have 2 new messages, from printer and cal."))
+        self.task()
         self.model.script = [AIMessage("", tool_calls=[{"name": "read_messages", "args": {},
                                                          "id": "t1", "type": "tool_call"}]),
                              AIMessage("Two messages read.")]
-        self.say("simon, read my messages")
+        self.say("Dan out. simon, read my messages")
         self.assertEqual(self.hear(self.phone), ("simon", "Two messages read."))
         tool_out = self.model.seen[-1][-1].content
         self.assertIn("From printer: Your print finished.", tool_out)
-        self.assertIn("From geneveve: Calendar sync failed.", tool_out)
+        self.assertIn("From cal: Calendar sync failed.", tool_out)
         self.assertEqual(self.simon.mailbox.items(unread=True), [])
 
     def test_urgent_pings_now(self):

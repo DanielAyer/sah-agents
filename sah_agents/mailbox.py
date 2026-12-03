@@ -2,7 +2,7 @@
 
 Each message is one store item in a namespace (simon uses ("agent", "simon", "mailbox")):
 
-    {"from": "geneveve", "text": "...", "urgent": false, "t": 1764720000.0,
+    {"from": "cal", "text": "...", "urgent": false, "t": 1764720000.0,
      "announced": false, "read": false}
 
 announced: the user has been told it arrived.  read: it has been read out.
@@ -54,7 +54,7 @@ class Mailbox:
 
 
 def summary(items: list[dict]) -> str:
-    """'You have 2 new messages, from geneveve and helio.'"""
+    """'You have 2 new messages, from cal and printer.'"""
     if not items:
         return ""
     senders = list(dict.fromkeys(v["from"] for v in items))

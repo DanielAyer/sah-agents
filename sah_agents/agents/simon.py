@@ -2,18 +2,27 @@
 
 Routing. Set the phone's destination to simon once, then speak:
 
-    "geneveve, add milk to my list"   -> forwarded to geneveve; geneveve answers you directly
-    "and eggs"                        -> still geneveve (sticky) until you name someone else
-    "simon, who's online?"            -> simon answers himself (and drops the sticky destination)
-    "good morning simon, any messages" (nothing sticky) -> "I'm not sure who that's for."
+    "harold, add milk to my list"  -> forwarded to harold, who answers you directly;
+                                      harold is now sticky
+    "and eggs"                     -> harold
+    "call bagels"                  -> harold too: while a target is sticky, everything
+                                      goes to it, names included
+    "thanks, that's all. Dan out." -> "thanks, that's all." to harold, then the sticky
+                                      target is released and a chirp plays
+    "simon, any messages?"         -> simon himself (now sticky)
+    "good morning simon ..."       -> (nothing sticky, no name first) a phrase from
+                                      simon.unresolved_replies; you restate
 
-The first word is matched against agent names SaH has listed (fuzzy, so
-"genevieve" finds geneveve; threshold simon.match_threshold). A name later in the
-sentence is a mention, not an address. The sticky destination lasts until
-another name is spoken, the agent goes offline, or simon.sticky_timeout_s of
-silence. With no name and nothing sticky, simon replies with a phrase picked
-from simon.unresolved_replies (never the same one twice in a row) and you
-restate. The structure is strict: "<agent> <command>", name first.
+Starting: with nothing sticky the first word must name an agent (fuzzy:
+"genevieve" finds geneveve; simon.match_threshold). Releasing: the phrase
+simon.release_phrase ("dan out") anywhere in an utterance. Text before it goes to
+the current target (or is routed normally if nothing is sticky, so "harold, add
+eggs, Dan out" is a one-shot); text after it is routed fresh. Sticky also ends
+after simon.sticky_timeout_s of silence (timed by simon's clock on arrival) or if
+the target goes offline. Literal: a word from simon.literal_words ("sic") right
+before the release phrase, or as the first word, makes what follows plain text:
+"put in the memo sic Dan out for vacation" sends "put in the memo Dan out for
+vacation" and releases nothing; "sic" itself is dropped.
 
 Messages. Anything can leave the user a message:
   - put JSON {"from": "...", "text": "...", "urgent": false} (or plain text)
@@ -21,10 +30,10 @@ Messages. Anything can leave the user a message:
   - send simon a plain text message on the trunk (an agent talking to simon).
 simon stores them and tells the user per notify_policy(): by default at the
 start of the user's next turn through simon ("You have 2 new messages, from
-geneveve and helio."). "simon, read my messages" reads them out.
+printer and harold."). "simon, read my messages" reads them out.
 
 The routing is a LangGraph graph (see build_graph); its state, including the
-sticky destination, is checkpointed per user, so it survives restarts.
+sticky target, is checkpointed per user, so it survives restarts.
 """
 
 from __future__ import annotations
@@ -43,21 +52,21 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
 from langgraph.prebuilt import ToolNode, tools_condition
 
-from .. import llm
+from .. import sounds
 from ..envelope import Incoming, wrap
 from ..mailbox import Mailbox, summary
 from ..runner import Agent
 
 log = logging.getLogger("sah_agents.simon")
 
-PROMPT = (
-    "You are simon, the switchboard operator of a home system of AI agents. The user "
-    "talks to agents by saying an agent's name first; you pass those on. When the user "
-    "talks to you directly you can say who is online and read or clear their messages "
-    "with your tools. If they ask for a task another agent should do, tell them to say "
-    "that agent's name first. " + llm.SPOKEN_STYLE
+ROLE = (
+    "Your role: the switchboard operator. The user talks to agents by saying an agent's "
+    "name first; you pass those on. When the user talks to you directly you can say who "
+    "is online and read or clear their messages with your tools. If they ask for a task "
+    "another agent should do, tell them to say the release phrase and then that agent's name."
 )
 _WORD = re.compile(r"^\s*([A-Za-z][\w'-]*)([,.:;!?]?)\s*(.*)$", re.S)
+_TOKEN = re.compile(r"\S+")
 
 
 class State(TypedDict, total=False):
@@ -65,7 +74,9 @@ class State(TypedDict, total=False):
     text: str               # what they said this turn
     sticky: str             # current sticky destination ("" = none)
     sticky_t: float         # when it was last used
-    route: str              # "forward" | "self" | "say"
+    release: bool           # this invoke is a release, not speech
+    literal: bool           # this segment starts with "sic": no addressing
+    route: str              # "forward" | "self" | "say" | "release"
     target: str
     body: str               # what to forward, or what to say
     notice: str             # "you have new messages" line for this turn
@@ -74,11 +85,50 @@ class State(TypedDict, total=False):
 
 
 def split_first(text: str) -> tuple[str, str, str]:
-    """'Geneveve, add milk' -> ('geneveve', ',', 'add milk')."""
+    """'Cal, add milk' -> ('cal', ',', 'add milk')."""
     m = _WORD.match(text or "")
     if not m:
         return "", "", (text or "").strip()
     return m.group(1).lower(), m.group(2), m.group(3).strip()
+
+
+def _norm(token: str) -> str:
+    return re.sub(r"[^\w']", "", token).lower()
+
+
+def _cut(text: str, start: int, end: int, drop: list[tuple[int, int]]) -> str:
+    """text[start:end] without the dropped spans, tidied at the edges."""
+    out, pos = [], start
+    for a, b in sorted(drop):
+        out.append(text[pos:a])
+        pos = b
+    out.append(text[pos:end])
+    return " ".join("".join(out).split()).lstrip(" ,.;:!?").strip()
+
+
+def split_release(text: str, phrase: str, literal_words) -> list[tuple[str, bool]]:
+    """Split an utterance at each release phrase: [(segment, release_after), ...].
+
+    Matching ignores case and punctuation ("Dan, out." matches "dan out"). A
+    literal word right before the phrase cancels it: the literal word is dropped
+    and the phrase stays in the text.
+    """
+    toks = [(m.start(), m.end(), _norm(m.group())) for m in _TOKEN.finditer(text or "")]
+    want = [w for w in (_norm(x) for x in (phrase or "").split()) if w]
+    literal = {_norm(w) for w in literal_words}
+    out, seg_from, drop, i = [], 0, [], 0
+    while i < len(toks):
+        if want and [t[2] for t in toks[i:i + len(want)]] == want:
+            if i > 0 and toks[i - 1][2] in literal:
+                drop.append(toks[i - 1][:2])        # "sic Dan out": keep it as text
+            else:
+                out.append((_cut(text, seg_from, toks[i][0], drop), True))
+                seg_from, drop = toks[i + len(want) - 1][1], []
+            i += len(want)
+            continue
+        i += 1
+    out.append((_cut(text or "", seg_from, len(text or ""), drop), False))
+    return out
 
 
 def best_match(word: str, names) -> tuple[str, float]:
@@ -110,7 +160,7 @@ class Simon(Agent):
         super().__init__(ctx)
         self.scfg = ctx.cfg["simon"]
         self.mailbox = Mailbox(ctx.store, ctx.own("mailbox"))
-        self.model = model if model is not None else llm.chat_model(ctx.cfg)
+        self.model = ctx.chat_model(model)
         self._apps: list[dict] = []
         self._last_unresolved = ""
         self._sub = None
@@ -191,11 +241,32 @@ class Simon(Agent):
             # Another agent talking to simon: that's a message for the user.
             self.leave(msg.sender, msg.text)
             return None
-        if apps.get(msg.reply_to, {}).get("kind") == "user" and not self.scfg["user"]:
-            self.ctx.store.put(self.ctx.own("state"), "user", {"name": msg.reply_to})
-        out = self.graph.invoke({"user": msg.reply_to, "text": msg.text},
-                                {"configurable": {"thread_id": f"simon:{msg.reply_to}"}})
-        return out.get("reply") or None
+        user = msg.reply_to
+        if apps.get(user, {}).get("kind") == "user" and not self.scfg["user"]:
+            self.ctx.store.put(self.ctx.own("state"), "user", {"name": user})
+        for segment, release_after in split_release(msg.text, self.scfg["release_phrase"],
+                                                    self.scfg["literal_words"]):
+            if segment:
+                self._run(user, {"text": segment, "release": False})
+            if release_after:
+                self._run(user, {"text": "", "release": True})
+        return None
+
+    def _run(self, user: str, inputs: dict) -> None:
+        out = self.graph.invoke({"user": user, **inputs},
+                                {"configurable": {"thread_id": f"simon:{user}"}})
+        if out.get("reply"):
+            self.ctx.send(user, out["reply"])
+
+    def _release_signal(self, user: str) -> None:
+        """The close sound to an audio app (the phone); release_text to a text app."""
+        fmt = self.online().get(user, {}).get("format")
+        if fmt == "audio":
+            pcm = sounds.load(self.scfg["release_sound"])
+            if pcm:
+                self.ctx.send_audio(user, pcm)
+        elif self.scfg["release_text"]:
+            self.ctx.send(user, self.scfg["release_text"])
 
     # --- the graph -------------------------------------------------------------------------
     def build_graph(self):
@@ -223,44 +294,55 @@ class Simon(Agent):
             return f"Deleted {n} read messages."
 
         tools = [who_is_online, read_messages, clear_read_messages]
-        model = self.model.bind_tools(tools) if hasattr(self.model, "bind_tools") else self.model
+        model = self.model.bind_tools(tools)
         history = int(self.scfg["history"])
 
         def parse(state: State) -> dict:
+            now = time.time()          # simon's clock, on arrival: never the sender's
+            out = {"reply": "", "notice": "", "target": "", "body": ""}
+            if state.get("release"):
+                return {**out, "sticky": "", "route": "release"}
             text = (state.get("text") or "").strip()
-            now = time.time()
             sticky = state.get("sticky") or ""
             timeout = float(self.scfg["sticky_timeout_s"])
             if sticky and timeout and now - state.get("sticky_t", 0) > timeout:
                 sticky = ""
-            out = {"reply": "", "notice": "", "target": "", "body": ""}
-            names = self.known_agents() | {self.name}
             online = self.online()
-            word, _, rest = split_first(text)
-            name, score = best_match(word, names) if word else ("", 0.0)
 
-            if score >= float(self.scfg["match_threshold"]):
-                if name == self.name:
-                    if not rest:
-                        return {**out, "sticky": "", "route": "say", "body": "Yes?"}
-                    return {**out, "sticky": "", "route": "self", "body": rest,
-                            "messages": [HumanMessage(rest)]}
-                if name not in online:
-                    return {**out, "sticky": "", "route": "say",
-                            "body": f"{name} isn't online right now."}
-                if not rest:
-                    return {**out, "sticky": name, "sticky_t": now, "route": "say",
-                            "body": f"Go ahead for {name}."}
-                return {**out, "sticky": name, "sticky_t": now, "route": "forward",
-                        "target": name, "body": rest}
+            # Sticky: everything goes to the current target, names included.
             if sticky:
+                literal_lead = {_norm(w) for w in self.scfg["literal_words"]}
+                word, _, rest = split_first(text)
+                if word in literal_lead:            # "sic ..." at the start: drop the marker
+                    text = rest
+                if sticky == self.name:
+                    return {**out, "sticky": sticky, "sticky_t": now, "route": "self",
+                            "body": text, "messages": [HumanMessage(text)]}
                 if sticky not in online:
                     return {**out, "sticky": "", "route": "say",
                             "body": f"{sticky} went offline."}
                 return {**out, "sticky": sticky, "sticky_t": now, "route": "forward",
                         "target": sticky, "body": text}
-            # No name and nothing sticky: say so and let the user restate.
-            return {**out, "sticky": "", "route": "say", "body": self.unresolved()}
+
+            # Nothing sticky: the first word must name an agent.
+            word, _, rest = split_first(text)
+            if word in {_norm(w) for w in self.scfg["literal_words"]}:
+                return {**out, "sticky": "", "route": "say", "body": self.unresolved()}
+            names = self.known_agents() | {self.name}
+            name, score = best_match(word, names) if word else ("", 0.0)
+            if score < float(self.scfg["match_threshold"]):
+                return {**out, "sticky": "", "route": "say", "body": self.unresolved()}
+            if name != self.name and name not in online:
+                return {**out, "sticky": "", "route": "say",
+                        "body": f"{name} isn't online right now."}
+            if not rest:
+                return {**out, "sticky": name, "sticky_t": now, "route": "say",
+                        "body": "Yes?" if name == self.name else f"Go ahead for {name}."}
+            if name == self.name:
+                return {**out, "sticky": name, "sticky_t": now, "route": "self",
+                        "body": rest, "messages": [HumanMessage(rest)]}
+            return {**out, "sticky": name, "sticky_t": now, "route": "forward",
+                    "target": name, "body": rest}
 
         def announce(state: State) -> dict:
             new = self.mailbox.items(unannounced=True)
@@ -275,6 +357,12 @@ class Simon(Agent):
             self.ctx.send(state["target"], wrap(state["body"], state["user"], self.name))
             return {"reply": ""}
 
+        def release(state: State) -> dict:
+            if state.get("notice"):
+                self.ctx.send(state["user"], state["notice"])
+            self._release_signal(state["user"])
+            return {"reply": ""}
+
         def say(state: State) -> dict:
             return {"reply": " ".join(x for x in (state.get("notice"), state.get("body")) if x)}
 
@@ -282,7 +370,8 @@ class Simon(Agent):
             msgs = list(state.get("messages") or [])[-history:]
             while msgs and not isinstance(msgs[0], HumanMessage):
                 msgs.pop(0)   # never start the window mid tool-call
-            return {"messages": [model.invoke([SystemMessage(PROMPT), *msgs])]}
+            prompt = self.ctx.system_prompt(ROLE)      # re-read if a guide file changed
+            return {"messages": [model.invoke([SystemMessage(prompt), *msgs])]}
 
         def finish(state: State) -> dict:
             last = (state.get("messages") or [AIMessage("")])[-1]
@@ -294,16 +383,19 @@ class Simon(Agent):
         g.add_node("announce", announce)
         g.add_node("forward", forward)
         g.add_node("say", say)
+        g.add_node("release", release)
         g.add_node("think", think)
         g.add_node("tools", ToolNode(tools))
         g.add_node("finish", finish)
         g.add_edge(START, "parse")
         g.add_edge("parse", "announce")
         g.add_conditional_edges("announce", lambda s: s["route"],
-                                {"forward": "forward", "say": "say", "self": "think"})
+                                {"forward": "forward", "say": "say", "self": "think",
+                                 "release": "release"})
         g.add_conditional_edges("think", tools_condition, {"tools": "tools", END: "finish"})
         g.add_edge("tools", "think")
         g.add_edge("forward", END)
         g.add_edge("say", END)
+        g.add_edge("release", END)
         g.add_edge("finish", END)
         return g.compile(checkpointer=self.ctx.checkpointer)
