@@ -7,7 +7,8 @@
 #                              system user sah-agents, code in /opt/sah-agents, config in
 #                              /etc/sah-agents/config.toml, units rendered from that config.
 #                              Re-run after changing limits, profiles or network settings.
-#   ./install.sh --remove-service   stop and remove the services (keeps /etc config and data)
+#   ./install.sh --remove-service   stop and remove the services and the firewall
+#                                   (keeps /etc config and data)
 #
 # The first install asks for your name (the release phrase is "<name> out"). To skip
 # the question: SAH_AGENTS_USER_NAME=Dan ./install.sh   Change it later with
@@ -34,7 +35,9 @@ if [[ "${1:-}" == "--remove-service" ]]; then
   for unit in $(systemctl list-units --all --plain --no-legend 'sah-agent@*' | awk '{print $1}'); do
     sudo systemctl disable --now "$unit" || true
   done
-  sudo rm -rf "$UNITS"/sah-agent@*.service.d "$UNITS/sah-agent@.service" \
+  sudo systemctl disable --now sah-agents-firewall.service 2>/dev/null || true
+  sudo nft delete table inet sah_agents 2>/dev/null || true
+  sudo rm -rf "$UNITS"/sah-agent@*.service.d "$UNITS/sah-agent@.service" "$UNITS/sah-agents-firewall.service" \
               "$UNITS/agents.slice" "$UNITS/agents-llm.slice" "$UNITS/agents-work.slice" \
               "$UNITS/ollama.service.d/sah-agents.conf"
   sudo systemctl daemon-reload
@@ -204,6 +207,40 @@ else
   echo "PostgreSQL isn't running here: create role and database '$SVC_USER'/sah_agents yourself."
 fi
 
+# --- firewall (per-agent outbound rules) ---------------------------------------------------------
+SVC_RUN() { SAH_AGENTS_CONFIG="$SVC_ETC/config.toml" PYTHONPATH="$SVC_APP:$SVC_APP/vendor" \
+              "$SVC_APP/venv/bin/python" -m sah_agents "$@"; }
+FIREWALL="$(SVC_RUN config get service.firewall)"
+FW_FILE="$(SVC_RUN config get service.firewall_file | tr -d '"')"
+if [[ "$FIREWALL" == "true" ]]; then
+  if ! command -v nft >/dev/null 2>&1; then
+    echo
+    echo "STOPPED: the agent firewall needs nftables:  sudo apt install nftables"
+    echo "(or turn it off: sah-agents config set service.firewall false), then re-run."
+    exit 1
+  fi
+  if [[ ! -f /sys/fs/cgroup/cgroup.controllers ]]; then
+    echo
+    echo "STOPPED: the agent firewall needs cgroup v2 (standard since Ubuntu 21.10)."
+    exit 1
+  fi
+  FW_TMP="$(mktemp)"
+  SVC_RUN firewall render "$FW_TMP"
+  sudo nft -c -f "$FW_TMP" 2>/dev/null || {
+    # The catch-all names agents.slice's cgroup; make sure the slice is up, then check again.
+    sudo systemctl start agents.slice 2>/dev/null || true
+    sudo nft -c -f "$FW_TMP" || { echo "STOPPED: the firewall rules didn't check out (above)."; exit 1; }
+  }
+  sudo install -m 0644 "$FW_TMP" "$FW_FILE"
+  rm -f "$FW_TMP"
+  echo "Wrote the agent firewall to $FW_FILE"
+  for other in ufw firewalld; do
+    if systemctl is-active --quiet "$other" 2>/dev/null; then
+      echo "Note: $other is active. sah-agents uses its own nftables table and leaves $other's rules alone."
+    fi
+  done
+fi
+
 # --- units ------------------------------------------------------------------------------------
 RENDER="$(mktemp -d)"
 trap 'rm -rf "$RENDER"' EXIT
@@ -218,6 +255,11 @@ sudo systemctl daemon-reload
 echo "Wrote units to $UNITS:"
 (cd "$RENDER" && find . -type f | sed 's|^\./|  |' | sort)
 
+if [[ -f "$RENDER/sah-agents-firewall.service" ]]; then
+  sudo systemctl enable --quiet sah-agents-firewall.service
+  sudo systemctl restart sah-agents-firewall.service
+  echo "Loaded the agent firewall (nftables table inet sah_agents)"
+fi
 if [[ -d "$RENDER/ollama.service.d" ]]; then
   # The hardened service can't load kernel modules, so load nvidia-uvm at boot (and now).
   if [[ ! -f /etc/modules-load.d/nvidia-uvm.conf ]]; then
@@ -239,4 +281,6 @@ echo
 echo "Done. Config: $SVC_ETC/config.toml (sah-agents config ... edits it; re-run --service after"
 echo "changing limits or networks). Logs: journalctl -u 'sah-agent@*' -f"
 echo "Pool usage: systemd-cgtop agents.slice"
+echo "Pull models with: sah-agents ollama pull <model>   (Ollama is otherwise local-only)"
+echo "Firewall drops: journalctl -k | grep 'sah-agents drop'"
 echo "GPU check: ollama run ${OLLAMA_CHECK_MODEL:-qwen3:8b} hi >/dev/null && sah-agents check   (want: % on GPU)"

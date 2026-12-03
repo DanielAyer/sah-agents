@@ -53,8 +53,10 @@ DEFAULTS: dict[str, Any] = {
         "harden": True,
         # The ollama user's home; models live in <home>/.ollama. Its only writable place.
         "home": "/usr/share/ollama",
-        # "internet": public addresses + localhost (needed to pull models), no LAN.
-        # "local":    localhost only (pull models first, or switch back to pull).
+        # The systemd outer bound for Ollama. With service.firewall on (the default),
+        # Ollama is loopback-only anyway and `sah-agents ollama pull` opens 443 just
+        # for the pull, so leave this at "internet" or pulls can't get out at all.
+        # "internet": public addresses + localhost, no LAN.  "local": localhost only.
         "network": "internet",
     },
     "service": {
@@ -73,6 +75,9 @@ DEFAULTS: dict[str, Any] = {
         "llm_weight": 100,
         "agent_cpus": "12-19",
         "agent_weight": 100,
+        # Per-agent outbound firewall (nftables, by cgroup). See sah_agents/firewall.py.
+        "firewall": True,
+        "firewall_file": "/etc/sah-agents/firewall.nft",
     },
     # Per-agent profile: every key falls back to [agent_defaults].
     #   network  "local"     localhost + the Zenoh router(s) in zenoh.connect
@@ -85,6 +90,7 @@ DEFAULTS: dict[str, Any] = {
     #   lane     "interactive" or "background": background LLM calls run one at a
     #            time across all agents, so one Ollama slot is always free for you
     #   interrupt  may break in with a one-line question (true/false)
+    #   connect  extra host:port entries the firewall lets it reach
     "agent_defaults": {
         "network": "local",
         "allow": [],
@@ -95,6 +101,10 @@ DEFAULTS: dict[str, Any] = {
         # May break in with a one-line question while you're sticky with another
         # agent (AgentContext.interrupt). Your next utterance goes to it, once.
         "interrupt": False,
+        # Extra places it may connect to (firewall): "host:port" or "host:port/udp".
+        "connect": [],
+        # Ports open to public addresses when network = "internet".
+        "internet_ports": [80, 443],
     },
     "cal": {
         # Named connection holding the primary calendar (Postgres on nidavellir).

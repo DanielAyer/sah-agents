@@ -6,6 +6,8 @@
     sah-agents message --from me "text"      leave the user a message (simon's mailbox)
     sah-agents service show|render DIR       the systemd units built from config
     sah-agents guide init|show AGENT|path    the shared guide (morals > user guidelines > defaults)
+    sah-agents firewall show|render FILE     the per-agent outbound firewall (nftables)
+    sah-agents ollama pull MODEL             open 443 for Ollama just for this pull (sudo)
     sah-agents config show|path|get KEY|set KEY VALUE
     sah-agents config add|remove KEY ITEM    edit a list, e.g. simon.unresolved_replies
 """
@@ -99,6 +101,25 @@ def _cmd_service(cfg, args) -> int:
     return 0
 
 
+def _cmd_firewall(cfg, args) -> int:
+    from . import firewall
+
+    text = firewall.render(cfg)
+    if args.action == "show":
+        print(text, end="")
+    else:
+        if not args.file:
+            raise ValueError("firewall render needs a FILE")
+        with open(args.file, "w") as f:
+            f.write(text)
+    return 0
+
+
+def _cmd_ollama(cfg, args) -> int:
+    from . import firewall
+    return firewall.ollama_pull(cfg, args.model, args.minutes)
+
+
 def _cmd_guide(cfg, args) -> int:
     from . import guide
 
@@ -147,6 +168,13 @@ def main(argv=None) -> int:
     sv = sub.add_parser("service", help="systemd units built from config")
     sv.add_argument("action", choices=["show", "render"])
     sv.add_argument("dir", nargs="?")
+    fw = sub.add_parser("firewall", help="the per-agent outbound firewall")
+    fw.add_argument("action", choices=["show", "render"])
+    fw.add_argument("file", nargs="?")
+    ol = sub.add_parser("ollama", help="Ollama helpers")
+    ol.add_argument("action", choices=["pull"])
+    ol.add_argument("model")
+    ol.add_argument("--minutes", type=int, default=30, help="how long 443 may stay open")
     gd = sub.add_parser("guide", help="the shared guide")
     gd.add_argument("action", choices=["init", "show", "path"])
     gd.add_argument("agent", nargs="?")
@@ -166,7 +194,8 @@ def main(argv=None) -> int:
         p.error(f"config {args.action} needs a VALUE")
     cfg = config_mod.load()
     handler = {"run": _cmd_run, "list": _cmd_list, "check": _cmd_check,
-               "message": _cmd_message, "service": _cmd_service, "guide": _cmd_guide, "config": _cmd_config}[args.cmd]
+               "message": _cmd_message, "service": _cmd_service, "guide": _cmd_guide, "firewall": _cmd_firewall,
+               "ollama": _cmd_ollama, "config": _cmd_config}[args.cmd]
     try:
         return handler(cfg, args)
     except (RuntimeError, KeyError, ValueError) as exc:

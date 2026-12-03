@@ -170,10 +170,22 @@ Hostnames are turned into IPs when the units are rendered, so re-run `--service`
 
 **Lanes.** Agents in the `background` lane take turns: at most one background LLM call runs at a time across all agents, using a Postgres advisory lock. That keeps one of Ollama's two slots free, so `interactive` agents never queue behind a long job. Write long jobs as many short calls (one per article, say), because the lock is released between calls. Use `ctx.chat_model()` in an agent to get the model with its lane applied.
 
+**Firewall (per agent, by port).** `install.sh --service` also loads an nftables table, `inet sah_agents`. Its rules match each connection to the service that opened it (by cgroup), and everything not allowed is dropped:
+
+| Who | May connect to |
+|---|---|
+| every agent | DNS and Ollama on localhost; the Zenoh router's port; the store database, if it's reached over TCP |
+| agents that use a database (cal → nidavellir) | that database's host and port, and no other agent gets it |
+| `network = "internet"` agents | additionally `internet_ports` (80, 443) on public addresses only |
+| any agent, if listed | its profile's `connect` entries, e.g. `connect = ["printer:9100"]` |
+| Ollama | loopback only. `sah-agents ollama pull <model>` opens 443 just for the pull, with a kernel timeout (30 min by default) as a backstop |
+| anything else in the pool | nothing (fails closed) |
+
+Each service adds its own cgroup to its set as it starts, so the rules follow it across restarts. The table is separate from ufw and firewalld and never touches their rules. Dropped connections are logged: `journalctl -k | grep 'sah-agents drop'`. `sah-agents firewall show` prints the rules. To turn the firewall off, set `service.firewall false` and re-run. It needs nftables and cgroup v2, which are standard on current Ubuntu.
+
 **Limits of the filtering**
-- It works by IP, not by port or website. The Zenoh router runs on nidavellir, so every agent can reach nidavellir at the IP level, including its Postgres. Protect that database with its own role and `pg_hba.conf` rules.
+- The firewall works by host and port, not by website. An `internet` agent can reach any public host on 80 and 443. Restricting it to specific sites would need a proxy.
 - DNS goes through systemd-resolved on `127.0.0.53`, which counts as localhost. If your laptop sends DNS queries directly to the router instead, add the router's IP to `allow`.
-- An `internet` agent can reach any public host. Restricting it to specific sites would need a proxy.
 
 **PostgreSQL.** The installer creates the `sah-agents` role and the `sah_agents` database. If you already created that database as yourself, the installer stops and prints the two commands that hand it over without losing data.
 

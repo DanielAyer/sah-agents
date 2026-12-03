@@ -122,6 +122,7 @@ def ollama_hardening(o: dict) -> str:
 
 def render(cfg: dict, agents: list[str] | None = None) -> dict[str, str]:
     """{relative path under /etc/systemd/system: file content}"""
+    from . import firewall
     from .agents import AGENTS
 
     s = cfg["service"]
@@ -129,6 +130,9 @@ def render(cfg: dict, agents: list[str] | None = None) -> dict[str, str]:
     app = s["app_dir"]
     out: dict[str, str] = {}
     head = "# Written by sah-agents install.sh --service; edit the config and re-run it instead.\n"
+    fw = s["firewall"]
+    fw_deps = ("Requires=sah-agents-firewall.service\nPartOf=sah-agents-firewall.service\n"
+               "After=sah-agents-firewall.service\n") if fw else ""
 
     out["agents.slice"] = head + f"""[Unit]
 Description=sah-agents pool (Ollama + agents)
@@ -153,18 +157,21 @@ AllowedCPUs={s['agent_cpus']}
 CPUWeight={s['agent_weight']}
 """
     port = urlparse(o["base_url"]).port or 11434
-    out["ollama.service.d/sah-agents.conf"] = head + f"""[Service]
+    out["ollama.service.d/sah-agents.conf"] = head + (f"""[Unit]
+{fw_deps}
+""" if fw else "") + f"""[Service]
 Slice=agents-llm.slice
 Environment=OLLAMA_HOST=127.0.0.1:{port}
 Environment=OLLAMA_NUM_PARALLEL={o['num_parallel']}
 Environment=OLLAMA_MAX_LOADED_MODELS={o['max_loaded_models']}
 Environment=OLLAMA_KEEP_ALIVE={o['keep_alive']}
-""" + (ollama_hardening(o) if o["harden"] else "")
+""" + (f"ExecStartPre={firewall.add_element_cmd(None)}\n" if fw else "") + (
+        ollama_hardening(o) if o["harden"] else "")
     out["sah-agent@.service"] = head + f"""[Unit]
 Description=sah-agents agent %i
 Wants=network-online.target
 After=network-online.target ollama.service postgresql.service
-
+{fw_deps}
 [Service]
 Type=simple
 User={s['user']}
@@ -200,10 +207,14 @@ WantedBy=multi-user.target
         p = config_mod.agent_profile(cfg, name)
         lines = [f"# profile: network={p['network']} lane={p['lane']}", "[Service]",
                  f"MemoryMax={p['memory']}", f"CPUWeight={p['weight']}"]
+        if fw:
+            lines.append(f"ExecStartPre={firewall.add_element_cmd(name)}")
         if p["cpu"]:
             lines.append(f"CPUQuota={p['cpu']}")
         lines += network_lines(cfg, p)
         out[f"sah-agent@{name}.service.d/profile.conf"] = head + "\n".join(lines) + "\n"
+    if fw:
+        out["sah-agents-firewall.service"] = firewall.unit(cfg)
     return out
 
 
