@@ -88,6 +88,16 @@ DEFAULTS: dict[str, Any] = {
         "weight": 100,
         "lane": "interactive",
     },
+    "cal": {
+        # Named connection holding the primary calendar (Postgres on nidavellir).
+        "db": "nidavellir",
+        # Schema for cal's tables (<schema>.events); created on first start.
+        "schema": "calendar",
+        # Dates (with weekdays) shown to cal each turn, so "next Tuesday" resolves right.
+        "strip_days": 14,
+        # Messages kept in cal's context window per conversation.
+        "history": 16,
+    },
     "guide": {
         # Where morals.md, user_guidelines.md and defaults.md live.
         # "" = a "guide" folder next to the config file in use.
@@ -97,6 +107,7 @@ DEFAULTS: dict[str, Any] = {
     },
     "agents": {
         "simon": {"network": "lan", "allow": ["nidavellir"], "weight": 200},
+        "cal": {"network": "lan", "allow": ["nidavellir"]},
     },
     "db": {
         # Which connection holds the LangGraph store and checkpoints.

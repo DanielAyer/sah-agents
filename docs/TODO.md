@@ -7,7 +7,10 @@
 - [ ] Write your own `user_guidelines.md`. It's the middle layer: overrides the defaults, never the morals.
 
 ## Agents
-- [ ] **cal**: scheduler and personal assistant. Primary calendar in Postgres on nidavellir; a local copy or time window later if overhead warrants. No other tools until needed.
+- [x] **cal**: scheduler. Calendar in `calendar.events` on nidavellir; add, list, find, update, and delete (with confirmation).
+- [ ] cal: proactive reminders (through simon's mailbox, or straight to the phone).
+- [ ] cal: a local copy or time window of the calendar, if the overhead of going to nidavellir every turn shows up.
+- [ ] cal: personal-assistant tools, added as they're needed.
 
 ## Routing
 - [ ] Revisit an "engaged conversation" check, which would ask before switching targets mid-conversation, if "sound-alike" misroutes show up in practice.

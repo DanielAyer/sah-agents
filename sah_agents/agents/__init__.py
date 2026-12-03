@@ -5,6 +5,7 @@ Names are lowercase (SaH allows a-z, 0-9 and '-', 1-32 characters).
 
 AGENTS = {
     "simon": "sah_agents.agents.simon:Simon",
+    "cal": "sah_agents.agents.cal:Cal",
 }
 
 
