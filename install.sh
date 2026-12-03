@@ -9,6 +9,10 @@
 #                              Re-run after changing limits, profiles or network settings.
 #   ./install.sh --remove-service   stop and remove the services (keeps /etc config and data)
 #
+# The first install asks for your name (the release phrase is "<name> out"). To skip
+# the question: SAH_AGENTS_USER_NAME=Dan ./install.sh   Change it later with
+#   sah-agents config set user.name <name>
+#
 # Installs into ~/.local/opt/sah-agents with its own venv and writes
 # ~/.local/bin/sah-agents. switchboard-at-home's code is linked in read-only
 # (agents use its protocol and TrunkApp); it is found, in order, at:
@@ -104,6 +108,21 @@ mkdir -p "$BIN"
 chmod 755 "$LAUNCHER"
 echo "Wrote $LAUNCHER"
 case ":$PATH:" in *":$BIN:"*) ;; *) echo "Add $BIN to your PATH to run 'sah-agents'.";; esac
+
+# --- your name (the release phrase is "<name> out") -------------------------------------
+CURRENT_NAME="$("$LAUNCHER" config get user.name 2>/dev/null | tr -d '"' || true)"
+if [[ -z "$CURRENT_NAME" ]]; then
+  NAME="${SAH_AGENTS_USER_NAME:-}"
+  if [[ -z "$NAME" && -t 0 ]]; then
+    read -rp "Your name (you'll say '<name> out' to release an agent): " NAME
+  fi
+  if [[ -n "$NAME" ]]; then
+    "$LAUNCHER" config set user.name "$NAME" >/dev/null
+    echo "Release phrase: '$NAME out'"
+  else
+    echo "No name set: the release phrase is 'user out' (sah-agents config set user.name <name>)"
+  fi
+fi
 if [[ "${1:-}" != "--service" ]]; then
   echo
   echo "Done. Next: sah-agents check   then   sah-agents run simon"

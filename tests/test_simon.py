@@ -118,6 +118,8 @@ class TrunkTest(unittest.TestCase):
         cfg["sah"]["prefix"] = prefix
         cfg["sah"]["recheck_s"] = 1
         cfg["simon"]["mailbox_key"] = f"{prefix}/mailbox"
+        cfg["user"]["name"] = "Dan"                       # release phrase: "dan out"
+        cfg["agents"]["cal"]["interrupt"] = True
         if cls.store == "memory":
             cfg["db"]["store"] = "memory"
         else:
@@ -143,6 +145,7 @@ class TrunkTest(unittest.TestCase):
         cls.phone = TrunkApp(cls.session, prefix, "phone", "text", kind="user")
         cls.gen = TrunkApp(cls.session, prefix, "cal", "text", kind="agent")
         cls.ear = TrunkApp(cls.session, prefix, "ear", "audio", kind="user")
+        cls.sam = TrunkApp(cls.session, prefix, "sam", "text", kind="agent")
         time.sleep(0.5)
 
     @classmethod
@@ -151,6 +154,7 @@ class TrunkTest(unittest.TestCase):
         cls.phone.close()
         cls.gen.close()
         cls.ear.close()
+        cls.sam.close()
         cls.runner.stop()
         cls.hub.close()
         cls.session.close()
@@ -160,7 +164,8 @@ class TrunkTest(unittest.TestCase):
     def setUp(self):
         self.say("Dan out")                 # release whatever was sticky
         time.sleep(0.4)
-        for q in (self.phone.messages, self.gen.messages, self.ear.messages):
+        self.simon._claims.clear()
+        for q in (self.phone.messages, self.gen.messages, self.ear.messages, self.sam.messages):
             while not q.empty():
                 q.get_nowait()
 
@@ -247,6 +252,68 @@ class TrunkTest(unittest.TestCase):
         msg = self.ear.messages.get(timeout=5)
         self.assertEqual((msg.sender, msg.rate), ("simon", 16000))
         self.assertEqual(b"".join(msg.parts), sounds.load("chirp"))
+
+    # --- interrupts ---------------------------------------------------------------------
+    def to_sam(self, timeout=5):
+        return envelope.unwrap(*self.hear(self.sam, timeout)).text
+
+    def interrupt(self, app, agent, question):
+        app.send("simon", envelope.claim("phone", agent))
+        app.send("phone", question)
+        self.assertEqual(self.hear(self.phone), (agent, question))
+
+    def test_interrupt_takes_one_reply_then_routing_returns(self):
+        self.say("sam, research train times")
+        self.to_sam()
+        self.interrupt(self.gen, "cal", "Is the 9 AM dentist still on?")
+        self.say("yes it is")
+        m = envelope.unwrap(*self.hear(self.gen))
+        self.assertEqual((m.text, m.reply_to), ("yes it is", "phone"))
+        self.say("also check weekends")                   # back to sam
+        self.assertEqual(self.to_sam(), "also check weekends")
+        self.nothing(self.gen)
+
+    def test_interrupt_needs_permission(self):
+        self.say("cal, hello")
+        self.task()
+        self.interrupt(self.sam, "sam", "Can I ask something?")   # sam: interrupt is off
+        self.say("sure")
+        self.assertEqual(self.task(), "sure")               # stays with cal
+        self.nothing(self.sam)
+
+    def test_interrupts_queue_and_lapse(self):
+        self.cfg["agents"]["sam"] = {"interrupt": True}
+        try:
+            self.interrupt(self.gen, "cal", "Question one?")
+            self.interrupt(self.sam, "sam", "Question two?")
+            self.say("answer one")
+            self.assertEqual(self.task(), "answer one")
+            self.say("answer two")
+            self.assertEqual(self.to_sam(), "answer two")
+            old = self.simon.scfg["interrupt_timeout_s"]
+            self.simon.scfg["interrupt_timeout_s"] = 0.5
+            try:
+                self.interrupt(self.gen, "cal", "Too late?")
+                time.sleep(0.8)
+                self.say("nobody claimed this")
+                sender, text = self.hear(self.phone)   # nothing sticky: an unresolved phrase
+                self.assertIn(text, self.cfg["simon"]["unresolved_replies"])
+                self.nothing(self.gen)
+            finally:
+                self.simon.scfg["interrupt_timeout_s"] = old
+        finally:
+            del self.cfg["agents"]["sam"]
+
+    def test_interrupt_reply_with_release(self):
+        self.say("sam, keep going")
+        self.to_sam()
+        self.interrupt(self.gen, "cal", "Move lunch to 1?")
+        self.say("yes. Dan out.")
+        self.assertEqual(self.task(), "yes.")
+        self.say("anything")                              # released: no target
+        sender, text = self.hear(self.phone)
+        self.assertIn(text, self.cfg["simon"]["unresolved_replies"])
+        self.nothing(self.sam)
 
     def test_unresolved_gets_a_phrase_and_nothing_is_forwarded(self):
         phrases = self.cfg["simon"]["unresolved_replies"]

@@ -78,6 +78,14 @@ class RenderTest(unittest.TestCase):
         self.assertIn("CPUQuota=300%", newsy)
         self.assertNotIn("CPUQuota", simon)
 
+    def test_release_phrase_from_name(self):
+        cfg = config.defaults()
+        self.assertEqual(config.release_phrase(cfg), "user out")
+        cfg["user"]["name"] = "Dan"
+        self.assertEqual(config.release_phrase(cfg), "Dan out")
+        cfg["simon"]["release_phrase"] = "over and out"
+        self.assertEqual(config.release_phrase(cfg), "over and out")
+
     def test_bad_profile_and_unresolvable_host(self):
         with self.assertRaises(ValueError):
             config.agent_profile(cfg_with(x={"network": "everywhere"}), "x")

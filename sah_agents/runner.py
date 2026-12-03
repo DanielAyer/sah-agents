@@ -22,6 +22,8 @@ Agents never touch Zenoh themselves. They get an AgentContext:
     ctx.directory()          who is on the trunk: [{"name", "format", "kind"}]
     ctx.send(to, text)       send a text message through SaH
     ctx.send_audio(to, pcm)  send a sound (16 kHz mono 16-bit PCM); SaH passes it through
+    ctx.interrupt(user, q)   break in with a one-line question; the user's next
+                             utterance comes back to this agent (needs interrupt = true)
     ctx.session              the raw Zenoh session (for extra channels)
 """
 
@@ -79,6 +81,13 @@ class AgentContext:
             raise RuntimeError("not registered with SaH")
         with self._send_lock:
             return self.trunk.send(to, text)
+
+    def interrupt(self, user: str, question: str, router: str = "simon") -> None:
+        """Claim the user's next utterance, then ask. SaH delivers in order, so the
+        router has the claim before the user hears the question."""
+        from .envelope import claim
+        self.send(router, claim(user, self.name))
+        self.send(user, question)
 
     def send_audio(self, to: str, pcm: bytes) -> str:
         """Send audio even though the agent is a text app: SaH takes each message's

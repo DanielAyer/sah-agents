@@ -15,7 +15,7 @@ Routing. Set the phone's destination to simon once, then speak:
 
 Starting: with nothing sticky the first word must name an agent (fuzzy:
 "genevieve" finds geneveve; simon.match_threshold). Releasing: the phrase
-simon.release_phrase ("dan out") anywhere in an utterance. Text before it goes to
+the release phrase ("<your name> out", simon.release_phrase) anywhere in an utterance. Text before it goes to
 the current target (or is routed normally if nothing is sticky, so "harold, add
 eggs, Dan out" is a one-shot); text after it is routed fresh. Sticky also ends
 after simon.sticky_timeout_s of silence (timed by simon's clock on arrival) or if
@@ -23,6 +23,13 @@ the target goes offline. Literal: a word from simon.literal_words ("sic") right
 before the release phrase, or as the first word, makes what follows plain text:
 "put in the memo sic Dan out for vacation" sends "put in the memo Dan out for
 vacation" and releases nothing; "sic" itself is dropped.
+
+Interrupts. An agent whose profile has interrupt = true can break in: it sends
+simon a claim, then asks you its question (ctx.interrupt). Your next utterance
+goes to that agent, once; the sticky target never changed, so the one after goes
+back to it. Claims queue in order and lapse after simon.interrupt_timeout_s. If
+the question needs more than a one-line answer, say the release phrase and
+address the agent.
 
 Messages. Anything can leave the user a message:
   - put JSON {"from": "...", "text": "...", "urgent": false} (or plain text)
@@ -52,6 +59,7 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
 from langgraph.prebuilt import ToolNode, tools_condition
 
+from .. import config as config_mod
 from .. import sounds
 from ..envelope import Incoming, wrap
 from ..mailbox import Mailbox, summary
@@ -163,6 +171,7 @@ class Simon(Agent):
         self.model = ctx.chat_model(model)
         self._apps: list[dict] = []
         self._last_unresolved = ""
+        self._claims: dict[str, list[tuple[str, float]]] = {}
         self._sub = None
         self.graph = self.build_graph()
 
@@ -237,6 +246,9 @@ class Simon(Agent):
     def handle(self, msg: Incoming) -> str | None:
         apps = {a["name"]: a for a in self._refresh()}
         sender_kind = apps.get(msg.sender, {}).get("kind")
+        if msg.kind == "claim":
+            self._claim(msg.sender, sender_kind, msg.reply_to)
+            return None
         if sender_kind == "agent" and msg.reply_to == msg.sender:
             # Another agent talking to simon: that's a message for the user.
             self.leave(msg.sender, msg.text)
@@ -244,13 +256,39 @@ class Simon(Agent):
         user = msg.reply_to
         if apps.get(user, {}).get("kind") == "user" and not self.scfg["user"]:
             self.ctx.store.put(self.ctx.own("state"), "user", {"name": user})
-        for segment, release_after in split_release(msg.text, self.scfg["release_phrase"],
+        claimed = self._next_claim(user)
+        for segment, release_after in split_release(msg.text, config_mod.release_phrase(self.ctx.cfg),
                                                     self.scfg["literal_words"]):
-            if segment:
+            if segment and claimed:
+                # An interrupt is waiting: this one reply goes to it; the sticky target
+                # is untouched, so routing returns to it afterwards.
+                self.ctx.send(claimed, wrap(segment, user, self.name))
+                claimed = ""
+            elif segment:
                 self._run(user, {"text": segment, "release": False})
             if release_after:
                 self._run(user, {"text": "", "release": True})
         return None
+
+    # --- interrupts --------------------------------------------------------------------
+    def _claim(self, agent: str, kind: str | None, user: str) -> None:
+        allowed = kind == "agent" and config_mod.agent_profile(self.ctx.cfg, agent)["interrupt"]
+        if not allowed:
+            log.warning("ignored an interrupt claim from %s (interrupt is off for it)", agent)
+            return
+        self._claims.setdefault(user, []).append((agent, time.monotonic()))
+        log.info("%s claimed %s's next reply", agent, user)
+
+    def _next_claim(self, user: str) -> str:
+        """The oldest unexpired claim on this user's next utterance ("" if none)."""
+        limit = float(self.scfg["interrupt_timeout_s"])
+        queue = self._claims.get(user, [])
+        while queue:
+            agent, t = queue.pop(0)
+            if time.monotonic() - t <= limit:
+                return agent
+            log.info("%s's interrupt claim lapsed", agent)
+        return ""
 
     def _run(self, user: str, inputs: dict) -> None:
         out = self.graph.invoke({"user": user, **inputs},

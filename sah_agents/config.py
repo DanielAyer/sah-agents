@@ -17,6 +17,10 @@ from pathlib import Path
 from typing import Any
 
 DEFAULTS: dict[str, Any] = {
+    "user": {
+        # Your name (the installer asks). The release phrase is "<name> out".
+        "name": "",
+    },
     "zenoh": {
         # Same shape as SaH's [zenoh] table: the router SaH runs on.
         "mode": "client",
@@ -80,6 +84,7 @@ DEFAULTS: dict[str, Any] = {
     #   weight   CPU priority under contention (CPUWeight, default 100)
     #   lane     "interactive" or "background": background LLM calls run one at a
     #            time across all agents, so one Ollama slot is always free for you
+    #   interrupt  may break in with a one-line question (true/false)
     "agent_defaults": {
         "network": "local",
         "allow": [],
@@ -87,6 +92,9 @@ DEFAULTS: dict[str, Any] = {
         "cpu": "",
         "weight": 100,
         "lane": "interactive",
+        # May break in with a one-line question while you're sticky with another
+        # agent (AgentContext.interrupt). Your next utterance goes to it, once.
+        "interrupt": False,
     },
     "cal": {
         # Named connection holding the primary calendar (Postgres on nidavellir).
@@ -134,7 +142,10 @@ DEFAULTS: dict[str, Any] = {
         # Release the sticky target after this many idle seconds (0 = never).
         "sticky_timeout_s": 300,
         # Said anywhere in an utterance, this releases the sticky target.
-        "release_phrase": "dan out",
+        # "" = "<user.name> out" (or "user out" if no name is set).
+        "release_phrase": "",
+        # An interrupt claim nobody answers lapses after this many seconds.
+        "interrupt_timeout_s": 120,
         # A word right before the release phrase (or first in an utterance) that makes
         # what follows plain text. STT may spell "sic" as "sick": test before adding it.
         "literal_words": ["sic"],
@@ -275,6 +286,10 @@ def _dump_toml(data: dict, prefix: str = "") -> str:
     for k, v in tables:
         out.append(_dump_toml(v, f"{prefix}.{k}" if prefix else k))
     return "\n".join(out)
+
+
+def release_phrase(cfg: dict) -> str:
+    return cfg["simon"]["release_phrase"] or f"{cfg['user']['name'] or 'user'} out"
 
 
 def agent_profile(cfg: dict, name: str) -> dict:
