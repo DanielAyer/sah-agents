@@ -242,10 +242,24 @@ def _parse(raw: str, current: Any) -> Any:
     return raw
 
 
+def _template_for(cfg: dict, dotted: str) -> Any:
+    """The current value of a key, or for keys you may add (a new database
+    connection, a new agent profile setting) the value that sets its type."""
+    try:
+        return get(cfg, dotted)
+    except KeyError:
+        parts = dotted.split(".")
+        if parts[:2] == ["db", "connections"] and len(parts) == 3:
+            return ""                                      # any connection name
+        if parts[0] == "agents" and len(parts) == 3 and parts[2] in cfg["agent_defaults"]:
+            return cfg["agent_defaults"][parts[2]]         # any agent's profile key
+        raise
+
+
 def set_value(dotted: str, raw: str, path: Path | None = None) -> Any:
     """Set one key in the user file (not the defaults) and return the parsed value."""
     path = path or config_path()
-    current = get(load(path), dotted)   # KeyError for unknown keys
+    current = _template_for(load(path), dotted)   # KeyError for unknown keys
     value = _parse(raw, current)
     user = _user_values(path)
     node = user
@@ -261,7 +275,7 @@ def set_value(dotted: str, raw: str, path: Path | None = None) -> Any:
 def edit_list(dotted: str, item: str, add: bool, path: Path | None = None) -> list:
     """Add or remove one item of a list setting (items may contain commas)."""
     path = path or config_path()
-    current = get(load(path), dotted)
+    current = _template_for(load(path), dotted)
     if not isinstance(current, list):
         raise ValueError(f"{dotted} is not a list")
     items = list(current)

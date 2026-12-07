@@ -78,6 +78,24 @@ class RenderTest(unittest.TestCase):
         self.assertIn("CPUQuota=300%", newsy)
         self.assertNotIn("CPUQuota", simon)
 
+    def test_config_accepts_new_connections_and_profiles(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "c.toml"
+            config.set_value("db.connections.cal", "postgresql://cal@nidavellir/home", path)
+            config.set_value("cal.db", "cal", path)
+            config.set_value("agents.sam.network", "internet", path)
+            config.edit_list("agents.sam.connect", "printer:9100", True, path)
+            cfg = config.load(path)
+            self.assertEqual(cfg["db"]["connections"]["cal"], "postgresql://cal@nidavellir/home")
+            self.assertEqual(cfg["cal"]["db"], "cal")
+            self.assertEqual(config.agent_profile(cfg, "sam")["network"], "internet")
+            self.assertEqual(config.agent_profile(cfg, "sam")["connect"], ["printer:9100"])
+            with self.assertRaises(KeyError):
+                config.set_value("db.typo", "x", path)
+            with self.assertRaises(KeyError):
+                config.set_value("agents.sam.nonsense", "x", path)
+
     def test_release_phrase_from_name(self):
         cfg = config.defaults()
         self.assertEqual(config.release_phrase(cfg), "user out")
