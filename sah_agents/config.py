@@ -90,6 +90,10 @@ DEFAULTS: dict[str, Any] = {
         "firewall": True,
         # Agents that get a service (the others are installed but not started).
         "agents": ["simon"],
+        # false (on demand): nothing starts at boot; `sah-agents` starts the agents,
+        # Ollama and the firewall, and stops them when you end the session.
+        # true: they start at boot and keep running.
+        "autostart": False,
         "firewall_file": "/etc/sah-agents/firewall.nft",
     },
     # Per-agent profile: every key falls back to [agent_defaults].

@@ -195,18 +195,28 @@ WantedBy=multi-user.target
 def ollama_pull(cfg: dict, model: str, minutes: int = 30) -> int:
     """Open 443 for Ollama (kernel timeout), pull, close it again."""
     import subprocess
+    import time
 
     add = ["sudo", NFT, "add", "element", "inet", TABLE, "pull_window", f"{{ 443 timeout {minutes}m }}"]
     drop = ["sudo", NFT, "delete", "element", "inet", TABLE, "pull_window", "{ 443 }"]
     have = subprocess.run(["sudo", NFT, "list", "set", "inet", TABLE, "pull_window"],
                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
-    if not have:
-        print("The agent firewall isn't loaded: pulling without it")
-        return subprocess.run(["ollama", "pull", model]).returncode
-    subprocess.run(add, check=True)
-    print(f"Ollama may reach the internet on 443 for up to {minutes} min while pulling {model}")
+    from . import lifecycle
+    started = lifecycle.active([lifecycle.OLLAMA])[lifecycle.OLLAMA] != "active"
+    if started:                                    # on demand: run Ollama just for the pull
+        lifecycle._ctl("start", [lifecycle.OLLAMA])
+        time.sleep(2)
     try:
-        return subprocess.run(["ollama", "pull", model]).returncode
+        if not have:
+            print("The agent firewall isn't loaded: pulling without it")
+            return subprocess.run(["ollama", "pull", model]).returncode
+        subprocess.run(add, check=True)
+        print(f"Ollama may reach the internet on 443 for up to {minutes} min while pulling {model}")
+        try:
+            return subprocess.run(["ollama", "pull", model]).returncode
+        finally:
+            subprocess.run(drop, stderr=subprocess.DEVNULL)
+            print("Closed Ollama's internet access again")
     finally:
-        subprocess.run(drop, stderr=subprocess.DEVNULL)
-        print("Closed Ollama's internet access again")
+        if started:
+            lifecycle._ctl("stop", [lifecycle.OLLAMA])

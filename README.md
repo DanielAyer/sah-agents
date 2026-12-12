@@ -129,6 +129,20 @@ sah-agents config set db.connections.nidavellir "postgresql://dan@nidavellir/dan
 ```
 nidavellir has to accept the connection. In `postgresql.conf`, set `listen_addresses` to include its LAN address. In `pg_hba.conf`, add a line for the laptop, for example `host all dan 192.168.1.0/24 scram-sha-256`. Then restart Postgres and put the password in `~/.pgpass` on the laptop. `sah-agents check` tests every connection.
 
+## Starting and stopping (on demand)
+
+By default nothing starts at boot (`service.autostart = false`). You decide when the agents run:
+
+```bash
+sah-agents            # start the firewall, Ollama and the agents; follow their logs;
+                      # Ctrl-C (or closing the terminal) stops it all
+sah-agents up         # start everything and return
+sah-agents down       # stop everything
+sah-agents status     # what's running
+```
+
+No sudo needed: the installer adds a polkit rule that lets your user start and stop exactly these units, and nothing else. `sah-agents ollama pull` starts Ollama for the pull when it's down, then stops it again. To run at boot instead (a dedicated machine), set `sah-agents config set service.autostart true` and re-run `./install.sh --service`.
+
 ## Run as services (resource pool)
 
 **Strategy:** develop on your everyday OS with this systemd sandbox. Deploy later to a dedicated boot that runs only the agent stack. [docs/deployment.md](docs/deployment.md) has the plan and the rules that keep that move cheap.

@@ -37,6 +37,7 @@ if [[ "${1:-}" == "--remove-service" ]]; then
   done
   sudo systemctl disable --now sah-agents-firewall.service 2>/dev/null || true
   sudo nft delete table inet sah_agents 2>/dev/null || true
+  sudo rm -f /etc/polkit-1/rules.d/50-sah-agents.rules
   sudo rm -rf "$UNITS"/sah-agent@*.service.d "$UNITS/sah-agent@.service" "$UNITS/sah-agents-firewall.service" \
               "$UNITS/agents.slice" "$UNITS/agents-llm.slice" "$UNITS/agents-work.slice" \
               "$UNITS/ollama.service.d/sah-agents.conf"
@@ -255,10 +256,36 @@ sudo systemctl daemon-reload
 echo "Wrote units to $UNITS:"
 (cd "$RENDER" && find . -type f | sed 's|^\./|  |' | sort)
 
+AUTOSTART="$(SVC_RUN config get service.autostart)"
+if [[ "$AUTOSTART" == "true" ]]; then ENABLE=enable; else ENABLE=disable; fi
+# Only restart what's already running (to load new code); on demand, nothing else starts.
+running() { [[ "$AUTOSTART" == "true" ]] || systemctl is-active --quiet "$1"; }
+
+# Let you start and stop exactly these units without sudo (sah-agents up/down/session).
+if [[ -d /etc/polkit-1/rules.d ]]; then
+  sudo tee /etc/polkit-1/rules.d/50-sah-agents.rules >/dev/null <<POLKIT
+// Written by sah-agents install.sh --service: lets $USER start/stop the agents,
+// Ollama and the agent firewall (sah-agents, sah-agents up/down) without sudo.
+polkit.addRule(function(action, subject) {
+  if (action.id == "org.freedesktop.systemd1.manage-units" && subject.user == "$USER") {
+    var unit = action.lookup("unit"), verb = action.lookup("verb");
+    if (unit && (/^sah-agent@[a-z0-9-]+\.service$/.test(unit) || unit == "ollama.service" ||
+                 unit == "sah-agents-firewall.service") &&
+        (verb == "start" || verb == "stop" || verb == "restart")) {
+      return polkit.Result.YES;
+    }
+  }
+});
+POLKIT
+  echo "Let $USER start and stop the agents without sudo (polkit rule)"
+fi
+
 if [[ -f "$RENDER/sah-agents-firewall.service" ]]; then
-  sudo systemctl enable --quiet sah-agents-firewall.service
-  sudo systemctl restart sah-agents-firewall.service
-  echo "Loaded the agent firewall (nftables table inet sah_agents)"
+  sudo systemctl $ENABLE --quiet sah-agents-firewall.service
+  if running sah-agents-firewall.service; then
+    sudo systemctl restart sah-agents-firewall.service
+    echo "Loaded the agent firewall (nftables table inet sah_agents)"
+  fi
 fi
 if [[ -d "$RENDER/ollama.service.d" ]]; then
   # The hardened service can't load kernel modules, so load nvidia-uvm at boot (and now).
@@ -267,8 +294,11 @@ if [[ -d "$RENDER/ollama.service.d" ]]; then
     echo "Added nvidia-uvm to /etc/modules-load.d (loads at boot)"
   fi
   sudo modprobe nvidia-uvm 2>/dev/null || echo "Could not load nvidia-uvm now: is the NVIDIA driver installed?"
-  sudo systemctl restart ollama
-  echo "Restarted ollama in agents-llm.slice"
+  sudo systemctl $ENABLE --quiet ollama.service
+  if running ollama.service; then
+    sudo systemctl restart ollama
+    echo "Restarted ollama in agents-llm.slice"
+  fi
 fi
 # Agents that were running but are no longer in service.agents: stop and remove them.
 for unit in $(systemctl list-units --all --plain --no-legend 'sah-agent@*' | awk '{print $1}'); do
@@ -281,12 +311,18 @@ for unit in $(systemctl list-units --all --plain --no-legend 'sah-agent@*' | awk
 done
 for dropin in "$RENDER"/sah-agent@*.service.d; do
   name="$(basename "$dropin" .service.d)"; name="${name#sah-agent@}"
-  sudo systemctl enable --quiet "sah-agent@$name.service"
-  sudo systemctl restart "sah-agent@$name.service"
-  echo "Started sah-agent@$name"
+  sudo systemctl $ENABLE --quiet "sah-agent@$name.service"
+  if running "sah-agent@$name.service"; then
+    sudo systemctl restart "sah-agent@$name.service"
+    echo "Started sah-agent@$name"
+  fi
 done
 
 echo
+if [[ "$AUTOSTART" != "true" ]]; then
+  echo "On demand: nothing starts at boot. Run 'sah-agents' to start everything (Ctrl-C stops it),"
+  echo "or 'sah-agents up' / 'sah-agents down'. (Start at boot: sah-agents config set service.autostart true)"
+fi
 echo "Done. Config: $SVC_ETC/config.toml (sah-agents config ... edits it; re-run --service after"
 echo "changing limits or networks). Logs: journalctl -u 'sah-agent@*' -f"
 echo "Pool usage: systemd-cgtop agents.slice"

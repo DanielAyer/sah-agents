@@ -1,6 +1,9 @@
 """sah-agents command line.
 
-    sah-agents run simon                     put an agent on the trunk (Ctrl-C to stop)
+    sah-agents                               start everything local, follow the logs,
+                                             stop it all on Ctrl-C (or closing the terminal)
+    sah-agents up | down | status            start, stop, or show everything local
+    sah-agents run simon                     put one agent on the trunk in this terminal
     sah-agents list                          the agents this install knows
     sah-agents check                         Zenoh/SaH, Ollama and every database
     sah-agents message --from me "text"      leave the user a message (simon's mailbox)
@@ -39,6 +42,12 @@ def _cmd_run(cfg, args) -> int:
         sys.stderr.flush()
         os._exit(1)
     return 0
+
+
+def _cmd_lifecycle(cfg, args) -> int:
+    from . import lifecycle
+    return {"session": lifecycle.session, "up": lifecycle.up, "down": lifecycle.down,
+            "status": lifecycle.status}[args.cmd](cfg)
 
 
 def _cmd_list(cfg, args) -> int:
@@ -195,7 +204,10 @@ def main(argv=None) -> int:
     p = argparse.ArgumentParser(prog="sah-agents", description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("-v", "--verbose", action="store_true")
-    sub = p.add_subparsers(dest="cmd", required=True)
+    sub = p.add_subparsers(dest="cmd")
+    sub.add_parser("up", help="start everything local (firewall, Ollama, agents)")
+    sub.add_parser("down", help="stop everything local")
+    sub.add_parser("status", help="show what's running")
     r = sub.add_parser("run", help="put an agent on the trunk")
     r.add_argument("agent")
     sub.add_parser("list", help="list agents")
@@ -224,6 +236,8 @@ def main(argv=None) -> int:
     c.add_argument("key", nargs="?")
     c.add_argument("value", nargs="?")
     args = p.parse_args(argv)
+    if args.cmd is None:
+        args.cmd = "session"                 # plain `sah-agents`: an on-demand session
 
     logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO,
                         format="%(asctime)s %(name)s: %(message)s", datefmt="%H:%M:%S")
@@ -234,7 +248,8 @@ def main(argv=None) -> int:
     if args.cmd == "config" and args.action in ("set", "add", "remove") and args.value is None:
         p.error(f"config {args.action} needs a VALUE")
     cfg = config_mod.load()
-    handler = {"run": _cmd_run, "list": _cmd_list, "check": _cmd_check,
+    handler = {"session": _cmd_lifecycle, "up": _cmd_lifecycle, "down": _cmd_lifecycle,
+               "status": _cmd_lifecycle, "run": _cmd_run, "list": _cmd_list, "check": _cmd_check,
                "message": _cmd_message, "service": _cmd_service, "guide": _cmd_guide, "firewall": _cmd_firewall,
                "ollama": _cmd_ollama, "config": _cmd_config}[args.cmd]
     try:
