@@ -32,8 +32,11 @@ ROLE = (
     "Before deleting, read the event back and get a yes. Say times like '3 PM Tuesday'."
 )
 
-SCHEMA_SQL = """
-create schema if not exists {schema};
+# Kept separate: CREATE SCHEMA needs the right to create schemas in the database, which
+# cal doesn't have when its schema was made for it (the recommended setup). Postgres
+# checks that right before IF NOT EXISTS, so cal only runs it when the schema is missing.
+SCHEMA_CREATE = "create schema {schema}"
+TABLE_SQL = """
 create table if not exists {schema}.events (
     id          bigint generated always as identity primary key,
     title       text        not null,
@@ -48,6 +51,7 @@ create table if not exists {schema}.events (
 );
 create index if not exists events_starts_at on {schema}.events (starts_at);
 """
+SCHEMA_SQL = SCHEMA_CREATE + ";\n" + TABLE_SQL          # the whole thing, for docs/cal.sql
 
 
 def local_tz(cfg: dict) -> tzinfo:
@@ -90,7 +94,11 @@ class CalendarDB:
 
     def setup(self) -> None:
         with self.pool.connection() as conn:
-            for stmt in SCHEMA_SQL.format(schema=self.schema).split(";"):
+            exists = conn.execute("select 1 from pg_namespace where nspname = %s",
+                                  (self.schema,)).fetchone()
+            if not exists:
+                conn.execute(SCHEMA_CREATE.format(schema=self.schema))
+            for stmt in TABLE_SQL.format(schema=self.schema).split(";"):
                 if stmt.strip():
                     conn.execute(stmt)      # one at a time: the pool prepares statements
 

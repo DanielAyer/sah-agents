@@ -143,5 +143,39 @@ class CalTest(unittest.TestCase):
         self.assertEqual(humans, ["hello"])                  # tablet's thread, not phone's
 
 
+@unittest.skipUnless(PG, "set SAH_AGENTS_TEST_PG to test cal")
+class LeastPrivilegeSetupTest(unittest.TestCase):
+    """The recommended nidavellir setup: cal owns its schema but may not create schemas."""
+
+    def test_setup_with_only_schema_ownership(self):
+        from psycopg import connect
+        from sah_agents.agents.cal import CalendarDB
+        from psycopg_pool import ConnectionPool
+
+        with connect(PG, autocommit=True) as admin:
+            admin.execute("drop schema if exists cal_lp cascade")
+            admin.execute("drop role if exists cal_lp")
+            admin.execute("create role cal_lp login")
+            admin.execute("create schema cal_lp authorization cal_lp")
+            db_name = admin.execute("select current_database()").fetchone()[0]
+            admin.execute(f'revoke create on database "{db_name}" from public, cal_lp')
+        dsn = PG.replace("postgres@", "cal_lp@")
+        pool = ConnectionPool(dsn, min_size=1, max_size=1, open=True, kwargs={
+            "autocommit": True, "prepare_threshold": 0})
+        try:
+            with pool.connection() as conn:          # confirm the restriction is real
+                with self.assertRaises(Exception):
+                    conn.execute("create schema if not exists cal_lp")
+            CalendarDB(pool, "cal_lp").setup()        # must succeed anyway
+            CalendarDB(pool, "cal_lp").setup()        # and again (idempotent)
+            with pool.connection() as conn:
+                self.assertEqual(conn.execute("select count(*) from cal_lp.events").fetchone()[0], 0)
+        finally:
+            pool.close()
+            with connect(PG, autocommit=True) as admin:
+                admin.execute("drop schema if exists cal_lp cascade")
+                admin.execute("drop role if exists cal_lp")
+
+
 if __name__ == "__main__":
     unittest.main()

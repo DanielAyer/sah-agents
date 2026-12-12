@@ -1,6 +1,8 @@
--- cal's calendar on nidavellir (cal runs this itself on first start if it may).
--- Run by hand if its role lacks CREATE rights:  psql -d <db> -f docs/cal.sql
-create schema if not exists calendar;
+-- cal's calendar on nidavellir. cal creates the table itself on first start; it only
+-- needs to own its schema. If the schema doesn't exist and cal may not create it, run
+-- this as an admin and then: ALTER SCHEMA calendar OWNER TO cal;
+create schema calendar;
+
 create table if not exists calendar.events (
     id          bigint generated always as identity primary key,
     title       text        not null,
