@@ -34,6 +34,17 @@ DEFAULTS: dict[str, Any] = {
         # (SaH forgets everyone when it restarts; the runner re-registers).
         "recheck_s": 15,
     },
+    "llm": {
+        # "ollama": the [ollama] settings below (installed locally, or another machine's).
+        # "openai": any OpenAI-compatible server or API (llama.cpp server, vLLM,
+        #           LM Studio, OpenAI, ...): base_url, model, and a key file if needed.
+        "provider": "ollama",
+        "base_url": "",
+        "model": "",
+        # File holding the API key (one line). Keep it readable by the service user
+        # only; the key never goes in this config.
+        "api_key_file": "",
+    },
     "ollama": {
         "base_url": "http://localhost:11434",
         # One model for every agent; two requests at a time (num_parallel) so a short
@@ -77,6 +88,8 @@ DEFAULTS: dict[str, Any] = {
         "agent_weight": 100,
         # Per-agent outbound firewall (nftables, by cgroup). See sah_agents/firewall.py.
         "firewall": True,
+        # Agents that get a service (the others are installed but not started).
+        "agents": ["simon"],
         "firewall_file": "/etc/sah-agents/firewall.nft",
     },
     # Per-agent profile: every key falls back to [agent_defaults].

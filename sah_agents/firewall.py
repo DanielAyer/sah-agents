@@ -92,6 +92,11 @@ def endpoints(cfg: dict, agent: str) -> list[tuple[str, int, str]]:
         ep = _dsn_endpoint(conns[own["db"]])
         if ep:
             out.append(ep)
+    from . import llm
+    from .service import llm_host
+    if llm_host(cfg):                                   # a model server elsewhere
+        u = urlparse(llm.endpoint(cfg))
+        out.append(_endpoint(u.hostname, u.port or (443 if u.scheme == "https" else 80)))
     for entry in config_mod.agent_profile(cfg, agent).get("connect", []):
         out.append(_parse_connect(entry))
     return out
@@ -109,9 +114,8 @@ def _rules_for(eps: list[tuple[str, int, str]]) -> list[str]:
 
 
 def render(cfg: dict, agents: list[str] | None = None) -> str:
-    from .agents import AGENTS
-
-    names = agents if agents is not None else sorted(AGENTS)
+    from .service import enabled_agents
+    names = agents if agents is not None else enabled_agents(cfg)
     ollama_port = urlparse(cfg["ollama"]["base_url"]).port or 11434
     out = [
         "# sah-agents outbound firewall. Written by install.sh --service from the config;",

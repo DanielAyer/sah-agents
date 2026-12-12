@@ -64,8 +64,25 @@ def router_hosts(cfg: dict) -> list[str]:
     return [h for h in (_host_of_endpoint(e) for e in cfg["zenoh"]["connect"]) if h]
 
 
+def llm_host(cfg: dict) -> str:
+    """The model server's host, if agents must reach it over the network."""
+    from . import llm
+    host = urlparse(llm.endpoint(cfg)).hostname or ""
+    return "" if host in ("", "localhost", "127.0.0.1", "::1") else host
+
+
+def enabled_agents(cfg: dict) -> list[str]:
+    from .agents import AGENTS
+    unknown = [a for a in cfg["service"]["agents"] if a not in AGENTS]
+    if unknown:
+        raise ValueError(f"service.agents names unknown agents: {', '.join(unknown)}")
+    return sorted(set(cfg["service"]["agents"]))
+
+
 def network_lines(cfg: dict, profile: dict) -> list[str]:
     hosts = list(router_hosts(cfg))
+    if llm_host(cfg):
+        hosts.append(llm_host(cfg))            # every agent talks to the model
     if profile["network"] in ("lan", "internet"):
         hosts += list(profile["allow"])
     allow = ["localhost"]
@@ -206,7 +223,7 @@ RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 [Install]
 WantedBy=multi-user.target
 """
-    for name in agents if agents is not None else sorted(AGENTS):
+    for name in agents if agents is not None else enabled_agents(cfg):
         p = config_mod.agent_profile(cfg, name)
         lines = [f"# profile: network={p['network']} lane={p['lane']}", "[Service]",
                  f"MemoryMax={p['memory']}", f"CPUWeight={p['weight']}"]

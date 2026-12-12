@@ -174,3 +174,71 @@ class PostgresLaneTest(LaneTest):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class LlmAndEnabledAgentsTest(unittest.TestCase):
+    def test_only_enabled_agents_get_units_and_rules(self):
+        from sah_agents import firewall
+        cfg = config.defaults()
+        cfg["zenoh"]["connect"] = ["tcp/192.168.1.20:7447"]
+        cfg["agents"]["simon"]["allow"] = ["192.168.1.20"]
+        u = service.render(cfg)
+        self.assertIn("sah-agent@simon.service.d/profile.conf", u)
+        self.assertNotIn("sah-agent@cal.service.d/profile.conf", u)       # simon only by default
+        self.assertNotIn("agent_cal", firewall.render(cfg))
+        cfg["service"]["agents"] = ["simon", "cal"]
+        cfg["agents"]["cal"]["allow"] = ["192.168.1.20"]
+        self.assertIn("sah-agent@cal.service.d/profile.conf", service.render(cfg))
+        cfg["service"]["agents"] = ["simon", "nobody"]
+        with self.assertRaisesRegex(ValueError, "nobody"):
+            service.render(cfg)
+
+    def test_remote_llm_is_allowed_for_every_agent(self):
+        from sah_agents import firewall, llm
+        cfg = config.defaults()
+        cfg["zenoh"]["connect"] = ["tcp/192.168.1.20:7447"]
+        cfg["agents"]["simon"]["allow"] = ["192.168.1.20"]
+        cfg["llm"].update(provider="openai", base_url="http://192.168.1.30:8080/v1", model="m")
+        self.assertEqual(llm.endpoint(cfg), "http://192.168.1.30:8080/v1")
+        simon = service.render(cfg)["sah-agent@simon.service.d/profile.conf"]
+        self.assertIn("192.168.1.30/32", simon)
+        rules = firewall.render(cfg)
+        self.assertIn("ip daddr 192.168.1.30 tcp dport 8080 accept", rules)
+        cfg["llm"]["base_url"] = "http://localhost:8080/v1"                 # local: nothing extra
+        self.assertNotIn("8080", firewall.render(cfg))
+
+    def test_openai_provider_model_and_check(self):
+        import http.server
+        import json as _json
+        import tempfile
+        import threading
+        from sah_agents import llm
+
+        seen = {}
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):
+                seen["auth"] = self.headers.get("Authorization")
+                body = _json.dumps({"data": [{"id": "my-model"}]}).encode()
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(body)
+
+        srv = http.server.HTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        with tempfile.NamedTemporaryFile("w", suffix=".key") as key:
+            key.write("sk-test\n")
+            key.flush()
+            cfg = config.defaults()
+            cfg["llm"].update(provider="openai", base_url=f"http://127.0.0.1:{srv.server_port}/v1",
+                              model="my-model", api_key_file=key.name)
+            self.assertEqual(llm.check(cfg), (True, f"my-model at http://127.0.0.1:{srv.server_port}/v1"))
+            self.assertEqual(seen["auth"], "Bearer sk-test")
+            cfg["llm"]["model"] = "other"
+            self.assertFalse(llm.check(cfg)[0])
+            model = llm.chat_model(cfg)
+            self.assertEqual(type(model).__name__, "ChatOpenAI")
+        srv.shutdown()

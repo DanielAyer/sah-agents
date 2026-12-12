@@ -270,6 +270,15 @@ if [[ -d "$RENDER/ollama.service.d" ]]; then
   sudo systemctl restart ollama
   echo "Restarted ollama in agents-llm.slice"
 fi
+# Agents that were running but are no longer in service.agents: stop and remove them.
+for unit in $(systemctl list-units --all --plain --no-legend 'sah-agent@*' | awk '{print $1}'); do
+  name="${unit#sah-agent@}"; name="${name%.service}"
+  if [[ ! -d "$RENDER/sah-agent@$name.service.d" ]]; then
+    sudo systemctl disable --now "$unit" 2>/dev/null || true
+    sudo rm -rf "$UNITS/sah-agent@$name.service.d"
+    echo "Stopped sah-agent@$name (not in service.agents)"
+  fi
+done
 for dropin in "$RENDER"/sah-agent@*.service.d; do
   name="$(basename "$dropin" .service.d)"; name="${name#sah-agent@}"
   sudo systemctl enable --quiet "sah-agent@$name.service"
