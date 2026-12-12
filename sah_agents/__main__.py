@@ -23,10 +23,21 @@ from . import config as config_mod
 
 
 def _cmd_run(cfg, args) -> int:
+    """Run one agent. Any startup failure ends the process for certain (Zenoh keeps
+    background threads alive otherwise), so systemd sees it and retries."""
+    import os
+
     from .agents import load
     from .runner import Runner
 
-    Runner(cfg, load(args.agent)).run_forever()
+    log = logging.getLogger("sah_agents")
+    try:
+        Runner(cfg, load(args.agent)).run_forever()
+    except Exception as exc:  # noqa: BLE001
+        log.error("%s could not start: %s", args.agent, exc)
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os._exit(1)
     return 0
 
 
@@ -38,8 +49,36 @@ def _cmd_list(cfg, args) -> int:
     return 0
 
 
+def _as_service_user(cfg) -> list[str] | None:
+    """The command that re-runs `check` as the service user, if the services are
+    installed and we're not already that user (or root)."""
+    import os
+    import pwd
+
+    s = cfg["service"]
+    py = f"{s['app_dir']}/venv/bin/python"
+    if not (os.path.exists(s["config"]) and os.path.exists(py)) or os.geteuid() == 0:
+        return None
+    try:
+        svc = pwd.getpwnam(s["user"])
+    except KeyError:
+        return None
+    if os.geteuid() == svc.pw_uid:
+        return None
+    return ["sudo", "-u", s["user"], "env", f"SAH_AGENTS_CONFIG={s['config']}",
+            f"PYTHONPATH={s['app_dir']}:{s['app_dir']}/vendor", f"HOME={svc.pw_dir}",
+            py, "-m", "sah_agents", "check", "--as-me"]
+
+
 def _cmd_check(cfg, args) -> int:
     from . import db, llm
+
+    if not args.as_me:
+        cmd = _as_service_user(cfg)
+        if cmd:
+            import subprocess
+            print(f"(checking as the {cfg['service']['user']} service user; --as-me to check as you)")
+            return subprocess.run(cmd).returncode
 
     ok_all = True
 
@@ -160,7 +199,9 @@ def main(argv=None) -> int:
     r = sub.add_parser("run", help="put an agent on the trunk")
     r.add_argument("agent")
     sub.add_parser("list", help="list agents")
-    sub.add_parser("check", help="check Zenoh/SaH, Ollama and databases")
+    ck = sub.add_parser("check", help="check Zenoh/SaH, Ollama and databases")
+    ck.add_argument("--as-me", action="store_true",
+                    help="check as yourself, not as the service user")
     m = sub.add_parser("message", help="leave the user a message")
     m.add_argument("--from", dest="sender", default="sah-agents")
     m.add_argument("--urgent", action="store_true")

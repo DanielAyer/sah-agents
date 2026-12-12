@@ -105,6 +105,9 @@ DEFAULTS: dict[str, Any] = {
         "connect": [],
         # Ports open to public addresses when network = "internet".
         "internet_ports": [80, 443],
+        # Send the final answer sentence by sentence as the model writes it, so the
+        # first sentence plays while the rest is still being generated.
+        "stream_replies": True,
     },
     "cal": {
         # Named connection holding the primary calendar (Postgres on nidavellir).

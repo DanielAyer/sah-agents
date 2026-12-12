@@ -359,6 +359,25 @@ class TrunkTest(unittest.TestCase):
         self.assertEqual(self.hear(self.phone), ("simon", "Urgent message from smoke: Alarm."))
         self.simon.mailbox.mark(self.simon.mailbox.items(), announced=True, read=True)
 
+    def test_agent_that_cannot_start_never_registers(self):
+        from switchboard_at_home.client import directory
+
+        from sah_agents import db
+        from sah_agents.runner import Agent, Runner
+
+        class Broken(Agent):
+            name = "broken"
+
+            def start(self):
+                raise RuntimeError("no database")
+
+        runner = Runner(self.cfg, Broken, session=self.session, memory=db.open_memory(
+            {**self.cfg, "db": {**self.cfg["db"], "store": "memory"}}))
+        with self.assertRaisesRegex(RuntimeError, "no database"):
+            runner.run_forever()
+        time.sleep(0.5)
+        self.assertNotIn("broken", {a["name"] for a in directory(self.session, self.cfg["sah"]["prefix"])})
+
     def test_reregisters_after_sah_forgets_it(self):
         with self.hub.lock:
             del self.hub.apps["simon"]

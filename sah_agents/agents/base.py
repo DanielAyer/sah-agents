@@ -5,6 +5,10 @@ You get the LangGraph loop simon uses (think -> tools -> think ... -> reply),
 the shared guide as the system prompt, the agent's lane, and one checkpointed
 conversation thread per user ("<agent>:<user>"), trimmed to `history` messages.
 
+Replies stream (profile stream_replies, on by default): the final answer is sent
+sentence by sentence while the model is still writing it. Tool-call turns are
+never spoken; only text the model writes as its answer is.
+
     class Cal(LLMAgent):
         name = "cal"
         ROLE = "Your role: ..."
@@ -14,9 +18,10 @@ conversation thread per user ("<agent>:<user>"), trimmed to `history` messages.
 
 from __future__ import annotations
 
+import re
 from typing import Annotated, TypedDict
 
-from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, message_chunk_to_message
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
 from langgraph.prebuilt import ToolNode, tools_condition
@@ -29,6 +34,15 @@ class ChatState(TypedDict, total=False):
     messages: Annotated[list, add_messages]
 
 
+_BOUNDARY = re.compile(r"(?<=[.!?])\s+")
+
+
+def complete_sentences(buf: str) -> tuple[list[str], str]:
+    """Split off the finished sentences; return them and the unfinished rest."""
+    pieces = _BOUNDARY.split(buf)
+    return [p for p in pieces[:-1] if p.strip()], pieces[-1]
+
+
 class LLMAgent(Agent):
     ROLE = ""
     history = 16          # messages kept in the context window per conversation
@@ -36,6 +50,7 @@ class LLMAgent(Agent):
     def __init__(self, ctx, model=None) -> None:
         super().__init__(ctx)
         self.model = ctx.chat_model(model)
+        self._sink = None              # the ReplyStream for the turn being handled
         self.graph = self._build()
 
     def tools(self) -> list:
@@ -46,8 +61,17 @@ class LLMAgent(Agent):
         return ""
 
     def handle(self, msg: Incoming) -> str | None:
-        out = self.graph.invoke({"messages": [HumanMessage(msg.text)]},
-                                {"configurable": {"thread_id": f"{self.name}:{msg.reply_to}"}})
+        stream = self.ctx.profile.get("stream_replies", True) and self.ctx.trunk is not None
+        self._sink = self.ctx.open_reply(msg.reply_to) if stream else None
+        try:
+            out = self.graph.invoke({"messages": [HumanMessage(msg.text)]},
+                                    {"configurable": {"thread_id": f"{self.name}:{msg.reply_to}"}})
+        finally:
+            sink, self._sink = self._sink, None
+            if sink is not None:
+                sink.close()
+        if sink is not None and sink.sent:
+            return None                # already spoken, part by part
         last = (out.get("messages") or [AIMessage("")])[-1]
         text = last.content if isinstance(last.content, str) else str(last.content)
         return text.strip() or None
@@ -64,7 +88,26 @@ class LLMAgent(Agent):
             extra = self.context()
             if extra:
                 prompt += "\n\n" + extra
-            return {"messages": [model.invoke([SystemMessage(prompt), *msgs])]}
+            request = [SystemMessage(prompt), *msgs]
+            if self._sink is None:
+                return {"messages": [model.invoke(request)]}
+            # Stream: speak each finished sentence of the answer as it's written. Once
+            # the model starts a tool call this turn is a tool step, not the answer.
+            whole, buf, tool = None, "", False
+            for chunk in model.stream(request):
+                whole = chunk if whole is None else whole + chunk
+                if getattr(chunk, "tool_call_chunks", None) or getattr(chunk, "tool_calls", None):
+                    tool = True
+                content = chunk.content if isinstance(chunk.content, str) else ""
+                if content and not tool:
+                    buf += content
+                    done, buf = complete_sentences(buf)
+                    for sentence in done:
+                        self._sink.say(sentence)
+            if not tool and buf.strip():
+                self._sink.say(buf)
+            return {"messages": [message_chunk_to_message(whole) if whole is not None
+                                 else AIMessage("")]}
 
         g = StateGraph(ChatState)
         g.add_node("think", think)

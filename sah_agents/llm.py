@@ -63,6 +63,15 @@ class Gated:
         with self.gate():
             return self.model.invoke(*args, **kwargs)
 
+    def stream(self, *args, **kwargs):
+        """Chunks as the model writes them; the lane gate is held for the whole call.
+        A model without stream() yields its whole answer as one chunk."""
+        with self.gate():
+            if hasattr(self.model, "stream"):
+                yield from self.model.stream(*args, **kwargs)
+            else:
+                yield self.model.invoke(*args, **kwargs)
+
 
 def check(cfg: dict) -> tuple[bool, str]:
     """Is Ollama up, and is the configured model pulled?"""

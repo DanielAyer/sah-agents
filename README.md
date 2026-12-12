@@ -70,6 +70,13 @@ simon stores each message and tells you about it according to `notify_policy()` 
 - `urgent: true`, or `simon.notify = "immediate"`: simon also pings you right away if your app is online. The phone only plays the ping while a session is open, so you still get the notice on your next turn.
 - Say "simon, read my messages" to hear them.
 
+## Speed: ending turns and streamed replies
+
+- **End a turn with "process".** Say it last, then pause briefly. SaH (on nidavellir) transcribes while you talk and sends your turn the moment it hears the word, without waiting for silence. "sic process" keeps the word as text. The phone's silence timer is now a 5 s backstop.
+- **Replies stream.** LLM agents send their final answer sentence by sentence as the model writes it, and SaH speaks each sentence as it arrives, so you hear the first sentence while the rest is still being written. Tool steps are never spoken. This is on by default; to turn it off for an agent, set `stream_replies = false` in its profile.
+
+Both need the matching switchboard-at-home version on nidavellir. With an older SaH, replies still work but play only once complete.
+
 ## The shared guide
 
 Every agent's system prompt starts the same way: its name and role, the current date and time, then three guideline layers, highest first:

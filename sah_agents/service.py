@@ -184,6 +184,9 @@ Environment=HOME=/var/lib/sah-agents
 ExecStart={app}/venv/bin/python -m sah_agents run %i
 Restart=on-failure
 RestartSec=5
+# Back off on repeated failures: 5 s, growing to 5 min between tries.
+RestartSteps=6
+RestartMaxDelaySec=300
 KillSignal=SIGTERM
 TimeoutStopSec=15
 

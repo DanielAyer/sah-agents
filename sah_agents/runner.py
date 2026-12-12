@@ -22,6 +22,8 @@ Agents never touch Zenoh themselves. They get an AgentContext:
     ctx.directory()          who is on the trunk: [{"name", "format", "kind"}]
     ctx.send(to, text)       send a text message through SaH
     ctx.send_audio(to, pcm)  send a sound (16 kHz mono 16-bit PCM); SaH passes it through
+    ctx.open_reply(to)       a reply sent in parts (.say(sentence) ... .close()); SaH
+                             speaks each part to an audio app as it arrives
     ctx.interrupt(user, q)   break in with a one-line question; the user's next
                              utterance comes back to this agent (needs interrupt = true)
     ctx.session              the raw Zenoh session (for extra channels)
@@ -82,6 +84,9 @@ class AgentContext:
         with self._send_lock:
             return self.trunk.send(to, text)
 
+    def open_reply(self, to: str) -> ReplyStream:
+        return ReplyStream(self, to)
+
     def interrupt(self, user: str, question: str, router: str = "simon") -> None:
         """Claim the user's next utterance, then ask. SaH delivers in order, so the
         router has the claim before the user hears the question."""
@@ -108,6 +113,41 @@ class AgentContext:
         return turn
 
 
+class ReplyStream:
+    """One reply sent as a multi-part text turn: seq 0, 1, ... then an empty end frame.
+
+    SaH speaks each part to an audio app as soon as it arrives; a text app gets
+    the parts joined. Nothing is sent until the first say()."""
+
+    def __init__(self, ctx: "AgentContext", to: str) -> None:
+        import secrets
+        self.ctx, self.to = ctx, to
+        self.turn = secrets.token_hex(6)
+        self.seq = 0
+        self.sent = False
+        self.closed = False
+
+    def _put(self, payload: bytes, end: bool) -> None:
+        from switchboard_at_home import protocol
+        trunk = self.ctx.trunk
+        if trunk is None:
+            raise RuntimeError("not registered with SaH")
+        with self.ctx._send_lock:
+            self.ctx.session.put(trunk.keys["publisher"], payload, attachment=protocol.meta(
+                self.ctx.name, self.to, "text", self.turn, self.seq, end=end))
+        self.seq += 1
+
+    def say(self, text: str) -> None:
+        if text.strip() and not self.closed:
+            self._put((text.strip() + " ").encode(), end=False)
+            self.sent = True
+
+    def close(self) -> None:
+        if self.sent and not self.closed:
+            self._put(b"", end=True)
+        self.closed = True
+
+
 class Agent:
     """Subclass this. handle() returns the reply text, or None to say nothing."""
 
@@ -118,7 +158,8 @@ class Agent:
         self.ctx = ctx
 
     def start(self) -> None:
-        """Called once after the agent is on the trunk (open extra channels here)."""
+        """Called once before the agent goes on the trunk (set up tables, open extra
+        channels). If it raises, the agent never registers and the process exits."""
 
     def handle(self, msg: Incoming) -> str | None:
         raise NotImplementedError
@@ -165,7 +206,11 @@ class Runner:
 
     # --- main loop ------------------------------------------------------------------
     def start(self) -> "Runner":
-        """Register (retrying until SaH answers), start the agent, start the loop."""
+        """Start the agent, then register (retrying until SaH answers), then the loop.
+
+        The agent's own setup runs first, so an agent that can't start never shows
+        up in SaH's directory looking healthy."""
+        self.agent.start()
         while not self._stop.is_set():
             try:
                 self._register()
@@ -173,7 +218,6 @@ class Runner:
             except Exception as exc:  # noqa: BLE001
                 log.warning("could not register %s: %s; retrying in 5 s", self.agent.name, exc)
                 self._stop.wait(5)
-        self.agent.start()
         self._thread = threading.Thread(target=self._loop, name=f"{self.agent.name}-loop",
                                         daemon=True)
         self._thread.start()
@@ -256,7 +300,11 @@ class Runner:
                 self.session.close()
 
     def run_forever(self) -> None:
-        self.start()
+        try:
+            self.start()
+        except BaseException:
+            self.stop()
+            raise
         try:
             threading.Event().wait()
         except KeyboardInterrupt:
