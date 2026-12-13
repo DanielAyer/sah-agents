@@ -328,6 +328,48 @@ class TrunkTest(unittest.TestCase):
         self.assertNotEqual(heard[1], heard[2])
         self.nothing(self.gen)
 
+    def stem(self, kind, sid):
+        """What SaH sends simon on "computer pause/resume": an empty message with stem metadata."""
+        from switchboard_at_home import protocol
+        self.session.put(protocol.route_key(self.cfg["sah"]["prefix"], "phone", "simon"), b"",
+                         attachment=protocol.meta("phone", "simon", "text", f"stem-{sid}", 0,
+                                                  end=True, stem=kind, stem_id=sid))
+        time.sleep(0.4)
+
+    def test_pause_talk_to_someone_else_resume(self):
+        self.say("sam, draft the trip notes")               # sam is sticky
+        self.assertEqual(envelope.unwrap(*self.hear(self.sam)).text, "draft the trip notes")
+        self.stem("pause", "p1")                            # new context: nothing sticky
+        self.say("Cal, what did I do last Sunday at 4pm?")
+        self.assertEqual(self.task(), "what did I do last Sunday at 4pm?")
+        self.nothing(self.sam)
+        self.stem("resume", "p1")                           # back to sam
+        self.say("and then there was lunch last Sunday with Heather.")
+        self.assertEqual(envelope.unwrap(*self.hear(self.sam)).text,
+                         "and then there was lunch last Sunday with Heather.")
+        self.nothing(self.gen)
+
+    def test_nested_stems_and_unknown_ids(self):
+        self.say("sam, outline")
+        self.hear(self.sam)
+        self.stem("pause", "n1")
+        self.say("cal, one")
+        self.task()                                         # cal is sticky in context 2
+        self.stem("pause", "n2")
+        self.say("cal, two")                                # context 3: routed fresh
+        self.assertEqual(self.task(), "two")
+        self.stem("resume", "n2")                           # context 2: cal
+        self.say("still cal")
+        self.assertEqual(self.task(), "still cal")
+        self.stem("resume", "n1")                           # context 1: sam
+        self.say("back to sam")
+        self.assertEqual(envelope.unwrap(*self.hear(self.sam)).text, "back to sam")
+        self.stem("resume", "nothing-like-this")            # unknown: just nothing sticky
+        self.stem("drop", "nothing-like-this")
+        self.model.script = [AIMessage("Hi.")]
+        self.say("simon, hello")
+        self.assertEqual(self.hear(self.phone), ("simon", "Hi."))
+
     def test_offline_agent(self):
         self.simon.ctx.store.put(self.simon.ctx.own("agents"), "helio", {"first_seen": 0})
         self.say("helio, start the dryer")

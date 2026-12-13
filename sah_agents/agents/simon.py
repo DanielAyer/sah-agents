@@ -270,6 +270,32 @@ class Simon(Agent):
                 self._run(user, {"text": "", "release": True})
         return None
 
+    # --- "computer pause" / "computer resume" ---------------------------------------------
+    def on_stem(self, user: str, kind: str, stem_id: str) -> None:
+        """Keep the sticky target in step with SaH's context stack: a pause starts a fresh
+        context (nothing sticky, so "Cal, ..." goes to cal); resume brings back the target
+        the paused context had, so its text goes where it was going."""
+        ns = self.ctx.own("stems", user)
+        thread = {"configurable": {"thread_id": f"simon:{user}"}}
+        if kind == "pause":
+            values = self.graph.get_state(thread).values or {}
+            sticky = values.get("sticky") or ""
+            timeout = float(self.scfg["sticky_timeout_s"])
+            if sticky and timeout and time.time() - float(values.get("sticky_t") or 0) > timeout:
+                sticky = ""
+            self.ctx.store.put(ns, stem_id, {"sticky": sticky, "at": time.time()})
+            self._set_sticky(thread, "")
+        elif kind == "resume":
+            item = self.ctx.store.get(ns, stem_id)
+            if item is not None:
+                self.ctx.store.delete(ns, stem_id)
+            self._set_sticky(thread, item.value.get("sticky", "") if item else "")
+        elif kind == "drop":
+            self.ctx.store.delete(ns, stem_id)
+
+    def _set_sticky(self, thread: dict, sticky: str) -> None:
+        self.graph.update_state(thread, {"sticky": sticky, "sticky_t": time.time()}, as_node="finish")
+
     # --- interrupts --------------------------------------------------------------------
     def _claim(self, agent: str, kind: str | None, user: str) -> None:
         allowed = kind == "agent" and config_mod.agent_profile(self.ctx.cfg, agent)["interrupt"]

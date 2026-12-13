@@ -72,7 +72,8 @@ simon stores each message and tells you about it according to `notify_policy()` 
 
 ## Speed: ending turns and streamed replies
 
-- **End a turn with "process".** Say it last, then pause briefly. SaH (on nidavellir) transcribes while you talk and sends your turn the moment it hears the word, without waiting for silence. "sic process" keeps the word as text. The phone's silence timer is now a 5 s backstop.
+- **A 2-second pause sends your turn.** SaH (on nidavellir) transcribes while you talk and sends the turn once the transcript stops changing for 2 s.
+- **"computer pause" / "computer resume".** Pause parks what you've said and opens a new context (talk to anyone; simon starts with nothing sticky); resume sends the current context and continues the paused one, to the agent it was going to. Contexts nest; unknown commands pause and ask; paused contexts drop after 30 min. "sic computer" is just the word. Details in switchboard-at-home's README.
 - **Replies stream.** LLM agents send their final answer sentence by sentence as the model writes it, and SaH speaks each sentence as it arrives, so you hear the first sentence while the rest is still being written. Tool steps are never spoken. This is on by default; to turn it off for an agent, set `stream_replies = false` in its profile.
 
 Both need the matching switchboard-at-home version on nidavellir. With an older SaH, replies still work but play only once complete.

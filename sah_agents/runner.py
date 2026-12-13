@@ -157,6 +157,10 @@ class Agent:
     def __init__(self, ctx: AgentContext) -> None:
         self.ctx = ctx
 
+    def on_stem(self, user: str, kind: str, stem_id: str) -> None:
+        """SaH's context signals ("computer pause" / "resume", and "drop" when a paused
+        context times out). Ignored unless an agent keeps its own context (simon does)."""
+
     def start(self) -> None:
         """Called once before the agent goes on the trunk (set up tables, open extra
         channels). If it raises, the agent never registers and the process exits."""
@@ -273,6 +277,16 @@ class Runner:
                 return
 
     def _handle(self, received) -> None:
+        meta = getattr(received, "meta", None) or {}
+        if meta.get("stem"):
+            # "computer pause/resume": a context signal from SaH, not something said.
+            log.info("%s <- %s: stem %s (%s)", self.agent.name, received.sender,
+                     meta["stem"], meta.get("stem_id"))
+            try:
+                self.agent.on_stem(received.sender, str(meta["stem"]), str(meta.get("stem_id") or ""))
+            except Exception:  # noqa: BLE001
+                log.exception("%s failed on a stem signal", self.agent.name)
+            return
         msg = unwrap(received.sender, received.text)
         log.info("%s <- %s%s: %s", self.agent.name, msg.sender,
                  f" (for {msg.reply_to})" if msg.reply_to != msg.sender else "", msg.text)
