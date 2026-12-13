@@ -167,7 +167,7 @@ DEFAULTS: dict[str, Any] = {
             # The agents' own Postgres (install.sh --service creates it): one role per
             # agent, all in the group role "agents", which owns everything they make.
             "agents": "host=127.0.0.1 port=5433 dbname=agents",
-            "local": "postgresql:///sah_agents",
+            "local": "",                       # e.g. a database elsewhere (DN installs)
             "nidavellir": "",
         },
     },
