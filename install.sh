@@ -90,6 +90,9 @@ done
 # --- program files and venv --------------------------------------------------------------
 echo "Copying program files to $APP"
 mkdir -p "$APP"
+if [[ -n "$(find "$APP" -user root -print -quit 2>/dev/null)" ]]; then
+  sudo chown -R "$(id -u):$(id -g)" "$APP"     # leftovers from a run as root
+fi
 rm -rf "$APP/sah_agents"
 cp -r "$HERE/sah_agents" "$APP/"
 find "$APP/sah_agents" -name __pycache__ -prune -exec rm -rf {} +
@@ -117,7 +120,8 @@ write_launcher() {
     {
       echo '#!/bin/sh'
       echo '# sah-agents launcher (written by install.sh): temporary, until install.sh --service finishes.'
-      echo "exec sudo env SAH_AGENTS_CONFIG=\"$SVC_ETC/config.toml\" PYTHONPATH=\"$APP\" \"$VPY\" -m sah_agents \"\$@\""
+      # -B / PYTHONDONTWRITEBYTECODE: as root, don't leave root-owned files in your folder.
+      echo "exec sudo env PYTHONDONTWRITEBYTECODE=1 SAH_AGENTS_CONFIG=\"$SVC_ETC/config.toml\" PYTHONPATH=\"$APP\" \"$VPY\" -B -m sah_agents \"\$@\""
     } > "$LAUNCHER"
   elif [[ -x "$DIRECT" ]]; then
     # Services installed: the config belongs to the admin user, so act as it (sudo).
