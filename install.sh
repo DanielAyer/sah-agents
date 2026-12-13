@@ -265,8 +265,14 @@ else
   PG_VER="$(pg_lsclusters -h | awk '$2 == "agents" {print $1}')"
   AGENTS_PG_PORT="$(pg_lsclusters -h | awk '$2 == "agents" {print $3}')"
   PG_ETC="/etc/postgresql/$PG_VER/agents"
-  sudo pg_conftool "$PG_VER" agents set listen_addresses 127.0.0.1
-  sudo pg_conftool "$PG_VER" agents set password_encryption scram-sha-256
+  # Settings go in conf.d, quoted. (pg_conftool set writes listen_addresses unquoted, which
+  # Postgres rejects; remove what earlier installs set that way.)
+  sudo pg_conftool "$PG_VER" agents remove listen_addresses 2>/dev/null || true
+  sudo pg_conftool "$PG_VER" agents remove password_encryption 2>/dev/null || true
+  sudo install -d -o postgres -g postgres -m 0755 "$PG_ETC/conf.d"
+  printf "%s\n" "# Written by sah-agents install.sh: the agents' own Postgres." \
+    "listen_addresses = '127.0.0.1'" "password_encryption = 'scram-sha-256'" \
+    | sudo tee "$PG_ETC/conf.d/agents-at-home.conf" >/dev/null
   sudo tee "$PG_ETC/pg_hba.conf" >/dev/null <<HBA
 # Written by sah-agents install.sh: the agents' own Postgres. Agents log in over TCP on
 # 127.0.0.1 with their own roles (members of "agents"); postgres administers it locally.
