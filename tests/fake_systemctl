@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# Stand-in for systemctl: records calls; units in $FAKE_UNITS exist; state in $FAKE_STATE dir.
+echo "$*" >> "$FAKE_LOG"
+verb="$1"; shift
+case "$verb" in
+  list-unit-files) for u in $FAKE_UNITS; do [[ "$u" == "$1" ]] && echo "$u enabled"; done; exit 0 ;;
+  start)  for u in "$@"; do touch "$FAKE_STATE/$u"; done ;;
+  stop)   for u in "$@"; do rm -f "$FAKE_STATE/$u"; done ;;
+  is-active) rc=0; for u in "$@"; do if [[ -e "$FAKE_STATE/$u" ]]; then echo active; else echo inactive; rc=3; fi; done; exit $rc ;;
+esac

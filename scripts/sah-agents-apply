@@ -1,0 +1,119 @@
+#!/usr/bin/env bash
+# sah-agents-apply: write the agents' systemd units and firewall from the service config,
+# then enable/disable, restart what's running, and stop agents no longer listed.
+#
+# Installed root-owned by install.sh --service; takes no arguments. Your user may run it
+# without a password through polkit (pkexec), which is how 'sah-agents apply' and the AAH
+# hub apply changes. Every value it renders is checked first (sah_agents/validate.py), so a
+# config edit can't smuggle a directive into a unit.
+set -euo pipefail
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+umask 022
+
+SVC_ETC="@SVC_ETC@"
+SVC_APP="@SVC_APP@"
+UNITS=/etc/systemd/system
+
+[[ $EUID -eq 0 ]] || { echo "sah-agents-apply must run as root (pkexec or sudo)"; exit 1; }
+[[ $# -eq 0 ]] || { echo "sah-agents-apply takes no arguments"; exit 1; }
+
+cd /    # python -m puts the working directory on the module path
+SVC_RUN() { env -i PATH="$PATH" SAH_AGENTS_CONFIG="$SVC_ETC/config.toml" \
+              PYTHONPATH="$SVC_APP:$SVC_APP/vendor" PYTHONDONTWRITEBYTECODE=1 \
+              "$SVC_APP/venv/bin/python" -m sah_agents "$@"; }
+
+WORK="$(mktemp -d)"
+trap 'rm -rf "$WORK"' EXIT
+
+# Render everything first (this is where the config is checked); change nothing on failure.
+SVC_RUN service render "$WORK/units" >/dev/null
+FIREWALL="$(SVC_RUN config get service.firewall)"
+AUTOSTART="$(SVC_RUN config get service.autostart)"
+FW_FILE="$(SVC_RUN config get service.firewall_file | tr -d '"')"
+if [[ "$FIREWALL" == "true" ]]; then
+  command -v nft >/dev/null || { echo "STOPPED: the agent firewall needs nftables (apt install nftables)"; exit 1; }
+  SVC_RUN firewall render "$WORK/firewall.nft"
+  nft -c -f "$WORK/firewall.nft" 2>/dev/null || {
+    systemctl start agents.slice 2>/dev/null || true      # the catch-all names its cgroup
+    nft -c -f "$WORK/firewall.nft" || { echo "STOPPED: the firewall rules didn't check out (above)."; exit 1; }
+  }
+fi
+# The agents' Postgres: roles for the enabled agents and their passwords (.pgpass).
+SVC_USER="$(SVC_RUN config get service.user | tr -d '"')"
+DB_UNIT="$(SVC_RUN config get service.db_unit | tr -d '"')"
+DB_PORT=""
+if [[ -n "$DB_UNIT" ]]; then
+  vc="${DB_UNIT#postgresql@}"; vc="${vc%.service}"
+  PG_VER="${vc%%-*}"; PG_CLUSTER="${vc#*-}"
+  if [[ -d "/etc/postgresql/$PG_VER/$PG_CLUSTER" ]]; then
+    DB_PORT="$(SVC_RUN roles "$WORK" --pgpass "/var/lib/$SVC_USER/.pgpass")"
+  else
+    echo "The agents' Postgres ($DB_UNIT) isn't set up: run install.sh --service. Skipping roles."
+  fi
+fi
+if ! systemctl list-unit-files ollama.service >/dev/null 2>&1; then
+  echo "ollama.service not found: skipping its drop-in."
+  rm -rf "$WORK/units/ollama.service.d"
+fi
+
+# Write.
+if [[ "$FIREWALL" == "true" ]]; then
+  install -m 0644 "$WORK/firewall.nft" "$FW_FILE"
+  echo "Wrote the agent firewall to $FW_FILE"
+fi
+cp -r "$WORK/units"/. "$UNITS"/
+systemctl daemon-reload
+echo "Wrote units:"
+(cd "$WORK/units" && find . -type f | sed 's|^\./|  |' | sort)
+
+if [[ "$AUTOSTART" == "true" ]]; then ENABLE=enable; else ENABLE=disable; fi
+
+if [[ -n "$DB_PORT" ]]; then
+  # At boot only with autostart; otherwise it starts with the agents (sah-agents up).
+  if [[ "$AUTOSTART" == "true" ]]; then echo auto; else echo manual; fi \
+    > "/etc/postgresql/$PG_VER/$PG_CLUSTER/start.conf"
+  was_active=0
+  systemctl is-active --quiet "$DB_UNIT" && was_active=1
+  systemctl start "$DB_UNIT"
+  runuser -u postgres -- psql -X -q -p "$DB_PORT" -d postgres < "$WORK/roles.sql"
+  install -d -o "$SVC_USER" -g "$SVC_USER" -m 0700 "/var/lib/$SVC_USER"
+  install -o "$SVC_USER" -g "$SVC_USER" -m 0600 "$WORK/pgpass" "/var/lib/$SVC_USER/.pgpass"
+  (( was_active )) || systemctl stop "$DB_UNIT"
+  echo "Synced the agents' Postgres roles"
+fi
+# On demand, only what's already running is restarted (to load the change); nothing else starts.
+running() { [[ "$AUTOSTART" == "true" ]] || systemctl is-active --quiet "$1"; }
+
+if [[ -f "$WORK/units/sah-agents-firewall.service" ]]; then
+  systemctl $ENABLE --quiet sah-agents-firewall.service
+  if running sah-agents-firewall.service; then
+    systemctl restart sah-agents-firewall.service
+    echo "Loaded the agent firewall"
+  fi
+fi
+if [[ -d "$WORK/units/ollama.service.d" ]]; then
+  systemctl $ENABLE --quiet ollama.service
+  if running ollama.service; then
+    systemctl restart ollama.service
+    echo "Restarted ollama"
+  fi
+fi
+for unit in $(systemctl list-units --all --plain --no-legend 'sah-agent@*' | awk '{print $1}'); do
+  name="${unit#sah-agent@}"; name="${name%.service}"
+  if [[ ! -d "$WORK/units/sah-agent@$name.service.d" ]]; then
+    systemctl disable --now "$unit" 2>/dev/null || true
+    rm -rf "$UNITS/sah-agent@$name.service.d"
+    systemctl daemon-reload
+    echo "Stopped sah-agent@$name (not in service.agents)"
+  fi
+done
+for dropin in "$WORK/units"/sah-agent@*.service.d; do
+  [[ -d "$dropin" ]] || continue
+  name="$(basename "$dropin" .service.d)"; name="${name#sah-agent@}"
+  systemctl $ENABLE --quiet "sah-agent@$name.service"
+  if running "sah-agent@$name.service"; then
+    systemctl restart "sah-agent@$name.service"
+    echo "Restarted sah-agent@$name"
+  fi
+done
+echo "Applied."
