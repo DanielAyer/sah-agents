@@ -111,7 +111,15 @@ echo "Linked switchboard-at-home into the venv"
 # --- launcher ------------------------------------------------------------------------------
 mkdir -p "$BIN"
 write_launcher() {
-  if [[ -x "$DIRECT" ]]; then
+  if [[ ! -x "$DIRECT" && -f "$SVC_ETC/config.toml" && ! -r "$SVC_ETC/config.toml" ]]; then
+    # Services half-installed (the config already belongs to the admin user, the admin
+    # command isn't there yet): edit the config as root until install.sh --service finishes.
+    {
+      echo '#!/bin/sh'
+      echo '# sah-agents launcher (written by install.sh): temporary, until install.sh --service finishes.'
+      echo "exec sudo env SAH_AGENTS_CONFIG=\"$SVC_ETC/config.toml\" PYTHONPATH=\"$APP\" \"$VPY\" -m sah_agents \"\$@\""
+    } > "$LAUNCHER"
+  elif [[ -x "$DIRECT" ]]; then
     # Services installed: the config belongs to the admin user, so act as it (sudo).
     {
       echo '#!/bin/sh'
@@ -188,14 +196,14 @@ sudo chmod 0755 "$SVC_ETC"
 # The guide (morals > user guidelines > defaults): the admin user edits, the services read.
 sudo mkdir -p "$SVC_ETC/guide"
 for f in morals.md user_guidelines.md defaults.md; do
-  if [[ ! -f "$SVC_ETC/guide/$f" ]]; then
+  if ! sudo test -f "$SVC_ETC/guide/$f"; then     # as root: the folder isn't yours to read
     sudo cp "$HERE/sah_agents/guide_templates/$f" "$SVC_ETC/guide/$f"
     echo "Added $SVC_ETC/guide/$f"
   fi
 done
 sudo chown -R "$ADMIN:$SVC_USER" "$SVC_ETC/guide"
 sudo chmod 0750 "$SVC_ETC/guide"
-sudo chmod 0640 "$SVC_ETC/guide"/*.md
+sudo find "$SVC_ETC/guide" -maxdepth 1 -name '*.md' -exec chmod 0640 {} +
 
 # --- code and venv in /opt (services can't see /home) ---------------------------------------
 sudo mkdir -p "$SVC_APP/vendor"
