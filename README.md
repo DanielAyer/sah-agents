@@ -239,6 +239,12 @@ Your other programs keep running as you and can't change the agents: the config 
 
 The store and checkpointer live on `db.store`, which is `agents` by default.
 
+## Memos, held messages and simon's greeting
+
+- **Memos.** The phone records voice memos (offline too) and sends them to simon when connected. simon keeps them instead of routing them.
+- **Held messages.** A reply for your phone while it's offline goes to simon's mailbox instead of being lost (`AgentContext.send`).
+- **Greeting.** When your phone connects after `simon.greet_after_s` (5 min) away, simon says "Hello Dan." and, if anything's waiting, sums it up: your messages, then your memos by their first words ("You recorded 2 memos: 1, "buy milk"; 2, "cal, add the dentist…""), and asks "What should I act on first?". Your answer goes to simon itself. Its tools: `list_memos`, `send_memo` (to the agent the memo starts with, or one you name; the agent answers you), `delete_memo`, plus reading and clearing messages. Memos that arrive while you're connected get the same summary, without the hello.
+
 ## Adding an agent
 
 **Without code: a role plus tool packs.** Define it in the AAH hub (Agents tab), or by hand as `/etc/sah-agents/agents.d/<name>.toml`:

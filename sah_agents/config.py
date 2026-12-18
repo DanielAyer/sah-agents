@@ -208,6 +208,14 @@ DEFAULTS: dict[str, Any] = {
         "notify": "next_turn",
         # Messages kept in the LLM's context window per conversation.
         "history": 12,
+        # Greeting: when your phone connects after this long away, simon says "Hello <name>"
+        # and sums up what's waiting (messages for you, memos you recorded).
+        "greet_after_s": 300,
+        # Wait this long after you connect (or the last memo arrives) before greeting, so the
+        # phone's queued memos are in first.
+        "greet_delay_s": 5,
+        # How often simon checks who is connected.
+        "presence_poll_s": 5,
     },
 }
 

@@ -18,9 +18,9 @@ class Mailbox:
     def __init__(self, store, namespace: tuple[str, ...]) -> None:
         self.store, self.ns = store, namespace
 
-    def add(self, sender: str, text: str, urgent: bool = False) -> dict:
+    def add(self, sender: str, text: str, urgent: bool = False, **extra) -> dict:
         item = {"id": uuid.uuid4().hex[:12], "from": sender, "text": text, "urgent": bool(urgent),
-                "t": time.time(), "announced": False, "read": False}
+                "t": time.time(), "announced": False, "read": False, **extra}
         self.store.put(self.ns, item["id"], {k: v for k, v in item.items() if k != "id"})
         return item
 

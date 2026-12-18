@@ -51,6 +51,7 @@ class AgentContext:
         self.trunk = None            # the SaH TrunkApp; set by the runner
         self.profile = config_mod.agent_profile(cfg, name)
         self._send_lock = threading.Lock()
+        self._dir: tuple[float, list[dict]] = (0.0, [])
 
     # --- storage -------------------------------------------------------------------
     def own(self, *parts: str) -> tuple[str, ...]:
@@ -78,9 +79,40 @@ class AgentContext:
         from switchboard_at_home.client import directory
         return directory(self.session, self.prefix)
 
+    def _apps(self) -> list[dict]:
+        """The SaH directory, cached for a couple of seconds; remembers who is a person."""
+        t, apps = self._dir
+        if time.monotonic() - t > 2:
+            try:
+                apps = self.directory()
+            except Exception as exc:  # noqa: BLE001
+                log.warning("directory query failed: %s", exc)
+                return apps
+            self._dir = (time.monotonic(), apps)
+            for a in apps:
+                if a.get("kind") == "user":
+                    self.store.put(self.shared("people"), a["name"], {"seen": time.time()})
+        return apps
+
+    def person_offline(self, to: str) -> bool:
+        """True if `to` is a person's app (the phone) that isn't connected right now."""
+        if any(a.get("name") == to for a in self._apps()):
+            return False
+        return self.store.get(self.shared("people"), to) is not None
+
+    def hold_for_user(self, to: str, text: str) -> None:
+        """The user's app is offline: leave the message with simon, who keeps it for them."""
+        import json
+        key = self.cfg["simon"]["mailbox_key"]
+        self.session.put(key, json.dumps({"from": self.name, "text": text, "for": to}))
+        log.info("%s is offline: message from %s left with simon", to, self.name)
+
     def send(self, to: str, text: str) -> str:
         if self.trunk is None:
             raise RuntimeError("not registered with SaH")
+        if self.person_offline(to):
+            self.hold_for_user(to, text)
+            return ""
         with self._send_lock:
             return self.trunk.send(to, text)
 
@@ -102,6 +134,8 @@ class AgentContext:
         from switchboard_at_home import protocol
         if self.trunk is None:
             raise RuntimeError("not registered with SaH")
+        if self.person_offline(to):
+            return ""                                 # a sound for nobody: skip it
         frame = 640                                   # 20 ms at 16 kHz
         pieces = [pcm[i:i + frame] for i in range(0, len(pcm), frame)] or [b""]
         turn = secrets.token_hex(6)
@@ -126,6 +160,7 @@ class ReplyStream:
         self.seq = 0
         self.sent = False
         self.closed = False
+        self.held: list[str] | None = None     # the user is offline: collect, leave with simon
 
     def _put(self, payload: bytes, end: bool) -> None:
         from switchboard_at_home import protocol
@@ -138,12 +173,20 @@ class ReplyStream:
         self.seq += 1
 
     def say(self, text: str) -> None:
-        if text.strip() and not self.closed:
-            self._put((text.strip() + " ").encode(), end=False)
-            self.sent = True
+        if not text.strip() or self.closed:
+            return
+        if not self.sent and self.held is None and self.ctx.person_offline(self.to):
+            self.held = []
+        if self.held is not None:
+            self.held.append(text.strip())
+            return
+        self._put((text.strip() + " ").encode(), end=False)
+        self.sent = True
 
     def close(self) -> None:
-        if self.sent and not self.closed:
+        if self.held and not self.closed:
+            self.ctx.hold_for_user(self.to, " ".join(self.held))
+        elif self.sent and not self.closed:
             self._put(b"", end=True)
         self.closed = True
 
@@ -288,6 +331,7 @@ class Runner:
                 log.exception("%s failed on a stem signal", self.agent.name)
             return
         msg = unwrap(received.sender, received.text)
+        msg.meta = {k: meta[k] for k in ("spool", "recorded_at", "memo") if k in meta}
         log.info("%s <- %s%s: %s", self.agent.name, msg.sender,
                  f" (for {msg.reply_to})" if msg.reply_to != msg.sender else "", msg.text)
         try:

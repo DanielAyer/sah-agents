@@ -39,6 +39,15 @@ simon stores them and tells the user per notify_policy(): by default at the
 start of the user's next turn through simon ("You have 2 new messages, from
 printer and harold."). "simon, read my messages" reads them out.
 
+Memos and greeting. The phone records memos offline and sends them when it's back,
+marked spool=true. simon doesn't act on them: it keeps them. When the phone
+connects after simon.greet_after_s away, simon says "Hello <user.name>." and sums
+up what's waiting (messages for you, then your memos, each by its first words),
+asks what to act on, and takes your answer itself (sticky on simon). Its tools
+list, send (to the agent the memo names, or one you say) and delete memos.
+Replies an agent sends while your phone is offline come to simon's mailbox
+instead of being lost (runner.AgentContext.send).
+
 The routing is a LangGraph graph (see build_graph); its state, including the
 sticky target, is checkpointed per user, so it survives restarts.
 """
@@ -50,6 +59,7 @@ import json
 import logging
 import random
 import re
+import threading
 import time
 from typing import Annotated, TypedDict
 
@@ -70,9 +80,32 @@ log = logging.getLogger("sah_agents.simon")
 ROLE = (
     "Your role: the switchboard operator. The user talks to agents by saying an agent's "
     "name first; you pass those on. When the user talks to you directly you can say who "
-    "is online and read or clear their messages with your tools. If they ask for a task "
-    "another agent should do, tell them to say the release phrase and then that agent's name."
+    "is online, read or clear their messages, and handle the voice memos they recorded "
+    "while offline: list them, send one to the agent it's for, or delete it. Memos are "
+    "numbered in the order they were recorded. Don't send or delete a memo unless the "
+    "user says to. If they ask for a task another agent should do, send the memo or tell "
+    "them to say the release phrase and then that agent's name."
 )
+
+
+def gist(text: str, words: int = 7) -> str:
+    """The first few words: 'cal add the dentist on Friday at...'."""
+    w = text.split()
+    return " ".join(w[:words]) + ("..." if len(w) > words else "")
+
+
+def in_order(memos: list[dict]) -> list[dict]:
+    """Memos numbered the same way everywhere: by when they were recorded."""
+    return sorted(memos, key=lambda m: (m.get("recorded_at") or "", m.get("t", 0)))
+
+
+def memo_summary(memos: list[dict]) -> str:
+    """'You recorded 2 memos: 1, "cal add dentist..."; 2, "buy milk".'"""
+    if not memos:
+        return ""
+    listed = "; ".join(f'{i}, "{gist(m["text"])}"' for i, m in enumerate(memos, 1))
+    n = len(memos)
+    return f"You recorded {'a memo' if n == 1 else f'{n} memos'}: {listed}."
 _WORD = re.compile(r"^\s*([A-Za-z][\w'-]*)([,.:;!?]?)\s*(.*)$", re.S)
 _TOKEN = re.compile(r"\S+")
 
@@ -168,7 +201,14 @@ class Simon(Agent):
         super().__init__(ctx)
         self.scfg = ctx.cfg["simon"]
         self.mailbox = Mailbox(ctx.store, ctx.own("mailbox"))
+        self.memos = Mailbox(ctx.store, ctx.own("memos"))
         self.model = ctx.chat_model(model)
+        self._people_online: set[str] = set()
+        self._greet_at: dict[str, tuple[float, bool]] = {}   # user -> (when, say hello)
+        self._greet_lock = threading.Lock()
+        self._stop = threading.Event()
+        self._watcher: threading.Thread | None = None
+        self._current_user = ""
         self._apps: list[dict] = []
         self._last_unresolved = ""
         self._claims: dict[str, list[tuple[str, float]]] = {}
@@ -180,10 +220,73 @@ class Simon(Agent):
         key = self.scfg["mailbox_key"]
         self._sub = self.ctx.session.declare_subscriber(key, self._on_mailbox)
         log.info("mailbox open on %s", key)
+        self._watcher = threading.Thread(target=self._watch, name="simon-presence", daemon=True)
+        self._watcher.start()
 
     def stop(self) -> None:
+        self._stop.set()
         if self._sub is not None:
             self._sub.undeclare()
+
+    # --- presence: greet the user when they come back -------------------------------------
+    def _watch(self) -> None:
+        poll = float(self.scfg["presence_poll_s"])
+        while not self._stop.wait(poll):
+            try:
+                self.check_presence()
+            except Exception:  # noqa: BLE001
+                log.exception("presence check failed")
+
+    def check_presence(self, now: float | None = None) -> None:
+        """Who's connected; schedule a greeting for anyone back after greet_after_s; send due ones."""
+        now = time.time() if now is None else now
+        apps = self._refresh()
+        people = {a["name"] for a in apps if a.get("kind") == "user"}
+        ns = self.ctx.own("presence")
+        for user in people - self._people_online:            # just connected
+            seen = self.ctx.store.get(ns, user)
+            gap = now - float(seen.value["t"]) if seen else float("inf")
+            if gap >= float(self.scfg["greet_after_s"]):
+                self.schedule_greeting(user, hello=True, now=now)
+        for user in people:
+            self.ctx.store.put(ns, user, {"t": now})          # last seen online
+        self._people_online = people
+        with self._greet_lock:
+            due = [(u, hello) for u, (t, hello) in self._greet_at.items() if t <= now]
+            for u, _ in due:
+                del self._greet_at[u]
+        for user, hello in due:
+            if user in people:
+                self.greet(user, hello=hello)
+
+    def schedule_greeting(self, user: str, hello: bool, now: float | None = None) -> None:
+        """Greet (or just sum up) a little later; each memo that arrives pushes it back."""
+        now = time.time() if now is None else now
+        with self._greet_lock:
+            prev = self._greet_at.get(user)
+            self._greet_at[user] = (now + float(self.scfg["greet_delay_s"]),
+                                    hello or bool(prev and prev[1]))
+
+    def greet(self, user: str, hello: bool = True) -> str:
+        """'Hello Dan. You have 2 new messages, from cal. You recorded 3 memos: ...
+        What should I act on first?' Then simon takes the answer (sticky on simon)."""
+        name = self.ctx.cfg["user"]["name"] or user
+        parts = [f"Hello {name}."] if hello else []
+        messages = self.mailbox.items(unread=True)
+        memos = in_order(self.memos.items())
+        if messages:
+            parts.append(summary(messages))
+            self.mailbox.mark(messages, announced=True)
+        if memos:
+            parts.append(memo_summary(memos))
+            self.memos.mark(memos, announced=True)
+        if messages or memos:
+            parts.append("What should I act on first?")
+            self._set_sticky({"configurable": {"thread_id": f"simon:{user}"}}, self.name)
+        text = " ".join(parts)
+        if text:
+            self.ctx.send(user, text)
+        return text
 
     # --- who's who ----------------------------------------------------------------------
     def _refresh(self) -> list[dict]:
@@ -249,11 +352,20 @@ class Simon(Agent):
         if msg.kind == "claim":
             self._claim(msg.sender, sender_kind, msg.reply_to)
             return None
+        if msg.meta.get("spool"):
+            # A memo the phone recorded offline: keep it, ask about it once they're all in.
+            if msg.text.strip():
+                self.memos.add(msg.reply_to, msg.text.strip(),
+                               recorded_at=str(msg.meta.get("recorded_at") or ""))
+                log.info("memo from %s kept", msg.reply_to)
+            self.schedule_greeting(msg.reply_to, hello=False)
+            return None
         if sender_kind == "agent" and msg.reply_to == msg.sender:
             # Another agent talking to simon: that's a message for the user.
             self.leave(msg.sender, msg.text)
             return None
         user = msg.reply_to
+        self._current_user = user
         if apps.get(user, {}).get("kind") == "user" and not self.scfg["user"]:
             self.ctx.store.put(self.ctx.own("state"), "user", {"name": user})
         claimed = self._next_claim(user)
@@ -357,7 +469,58 @@ class Simon(Agent):
             n = self.mailbox.delete([v for v in self.mailbox.items() if v.get("read")])
             return f"Deleted {n} read messages."
 
-        tools = [who_is_online, read_messages, clear_read_messages]
+        def numbered() -> list[dict]:
+            return in_order(self.memos.items())
+
+        def pick(number: int) -> dict | None:
+            memos = numbered()
+            return memos[number - 1] if 1 <= number <= len(memos) else None
+
+        @tool
+        def list_memos() -> str:
+            """Read out the user's recorded memos, numbered, in full."""
+            memos = numbered()
+            if not memos:
+                return "No memos."
+            self.memos.mark(memos, read=True, announced=True)
+            return " ".join(f"Memo {i}: {m['text']}" for i, m in enumerate(memos, 1))
+
+        @tool
+        def send_memo(number: int, agent: str = "") -> str:
+            """Send memo NUMBER to an agent: the one it starts with ("cal, ..."), or AGENT if
+            the user names one. The agent answers the user directly. Removes the memo."""
+            memo = pick(number)
+            if memo is None:
+                return f"There's no memo {number}."
+            self._refresh()
+            names = (self.known_agents() | {a["name"] for a in self._apps
+                                            if a.get("kind") != "user"}) - {self.name}
+            body = memo["text"]
+            if agent:
+                target, score = best_match(_norm(agent), names)
+            else:
+                word, _, rest = split_first(body)
+                target, score = best_match(word, names) if word else ("", 0.0)
+                body = rest if score >= float(self.scfg["match_threshold"]) else body
+            if score < float(self.scfg["match_threshold"]):
+                return f"Memo {number} doesn't say which agent it's for. Ask the user who should get it."
+            if target not in self.online():
+                return f"{target} isn't online right now; memo {number} is kept."
+            self.ctx.send(target, wrap(body, self._current_user or memo["from"], self.name))
+            self.memos.delete([memo])
+            return f"Sent memo {number} to {target}."
+
+        @tool
+        def delete_memo(number: int) -> str:
+            """Delete memo NUMBER (only when the user says to)."""
+            memo = pick(number)
+            if memo is None:
+                return f"There's no memo {number}."
+            self.memos.delete([memo])
+            return f"Deleted memo {number}."
+
+        tools = [who_is_online, read_messages, clear_read_messages, list_memos, send_memo,
+                 delete_memo]
         model = self.model.bind_tools(tools)
         history = int(self.scfg["history"])
 

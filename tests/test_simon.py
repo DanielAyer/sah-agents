@@ -119,6 +119,7 @@ class TrunkTest(unittest.TestCase):
         cfg["sah"]["recheck_s"] = 1
         cfg["simon"]["mailbox_key"] = f"{prefix}/mailbox"
         cfg["user"]["name"] = "Dan"                       # release phrase: "dan out"
+        cfg["simon"]["presence_poll_s"] = 3600             # the tests call check_presence()
         cfg["agents"]["cal"]["interrupt"] = True
         if cls.store == "memory":
             cfg["db"]["store"] = "memory"
@@ -369,6 +370,76 @@ class TrunkTest(unittest.TestCase):
         self.model.script = [AIMessage("Hi.")]
         self.say("simon, hello")
         self.assertEqual(self.hear(self.phone), ("simon", "Hi."))
+
+    def memo(self, text, recorded_at):
+        """What SaH delivers for a memo the phone recorded offline."""
+        from switchboard_at_home import protocol
+        self.session.put(protocol.route_key(self.cfg["sah"]["prefix"], "phone", "simon"),
+                         text.encode(), attachment=protocol.meta(
+                             "phone", "simon", "text", f"m-{recorded_at}", 0, end=True,
+                             spool=True, recorded_at=recorded_at))
+        time.sleep(0.4)
+
+    def test_memos_kept_greeting_then_send_one(self):
+        s = self.simon
+        s.memos.delete(s.memos.items())
+        self.memo("cal, add the dentist on Friday", "2026-12-18T10:00:00")
+        self.memo("buy milk", "2026-12-18T09:00:00")
+        self.nothing(self.gen)                                  # kept, not routed
+        self.assertEqual(len(s.memos.items()), 2)
+        # The phone comes back after a long gap: greeting, then a summary (by recording time).
+        s.ctx.store.delete(s.ctx.own("presence"), "phone")
+        s._people_online = set()
+        s._greet_at.clear()
+        t0 = time.time()
+        s.check_presence(now=t0)
+        self.nothing(self.phone)                                # waits for the memos to land
+        s.check_presence(now=t0 + 10)
+        heard = self.hear(self.phone)
+        self.assertEqual(heard[0], "simon")
+        self.assertTrue(heard[1].startswith("Hello Dan."), heard[1])
+        self.assertIn('You recorded 2 memos: 1, "buy milk"; 2, "cal, add the dentist on Friday".',
+                      heard[1])
+        self.assertTrue(heard[1].endswith("What should I act on first?"))
+        # simon takes the answer itself (no agent named) and sends memo 2 to cal.
+        self.model.script = [AIMessage("", tool_calls=[{"name": "send_memo", "args": {"number": 2},
+                                                        "id": "c1"}]),
+                             AIMessage("Sent memo 2 to cal.")]
+        self.say("send the second one")
+        msg = envelope.unwrap(*self.hear(self.gen))
+        self.assertEqual((msg.text, msg.reply_to), ("add the dentist on Friday", "phone"))
+        self.assertEqual([m["text"] for m in s.memos.items()], ["buy milk"])
+        s.memos.delete(s.memos.items())
+
+    def test_greeting_only_after_a_gap(self):
+        s = self.simon
+        s._people_online = set()
+        s._greet_at.clear()
+        now = time.time()
+        s.ctx.store.put(s.ctx.own("presence"), "phone", {"t": now - 30})   # away 30 s
+        s.check_presence(now=now)
+        s.check_presence(now=now + 10)
+        self.nothing(self.phone)
+
+    def test_reply_to_an_offline_phone_is_kept_by_simon(self):
+        from switchboard_at_home.client import TrunkApp
+        s = self.simon
+        tablet = TrunkApp(self.session, self.cfg["sah"]["prefix"], "tablet", "text", kind="user")
+        time.sleep(0.4)
+        s.ctx._dir = (0.0, [])
+        self.assertFalse(s.ctx.person_offline("tablet"))        # seen once: known as a person
+        tablet.close()
+        time.sleep(0.6)
+        s.ctx._dir = (0.0, [])
+        self.assertTrue(s.ctx.person_offline("tablet"))
+        self.assertFalse(s.ctx.person_offline("some-agent"))     # never a person: not held
+        before = len(s.mailbox.items())
+        s.ctx.send("tablet", "Your file is ready.")
+        time.sleep(0.5)
+        items = s.mailbox.items()
+        self.assertEqual(len(items), before + 1)
+        self.assertEqual((items[-1]["from"], items[-1]["text"]), ("simon", "Your file is ready."))
+        s.mailbox.delete(items[-1:])
 
     def test_offline_agent(self):
         self.simon.ctx.store.put(self.simon.ctx.own("agents"), "helio", {"first_seen": 0})

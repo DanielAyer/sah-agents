@@ -17,7 +17,7 @@ next utterance to me, once". See AgentContext.interrupt().
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 TAG = "sah-agents/1"
 
@@ -29,6 +29,7 @@ class Incoming:
     text: str
     via: str = ""      # the agent that forwarded it, if any
     kind: str = ""     # "" for a normal message, "claim" for an interrupt claim
+    meta: dict = field(default_factory=dict)   # SaH metadata passed through (e.g. spool)
 
 
 def wrap(text: str, reply_to: str, via: str) -> str:
