@@ -16,6 +16,10 @@ class InstallScriptTest(unittest.TestCase):
                 if re.search(r'\[\[ .*-[fdr] "\$SVC_ETC/' + re.escape(folder), line):
                     self.fail(f"tests {folder} as you: {line.strip()}")
 
+    def test_no_pipes_into_sudo_install(self):
+        # Some sudo versions don't pass a pipe through as /dev/stdin ("install: No such file").
+        self.assertNotIn("/dev/stdin", SCRIPT)
+
     def test_launcher_works_while_half_installed(self):
         self.assertIn('! -r "$SVC_ETC/config.toml"', SCRIPT)
 

@@ -282,6 +282,7 @@ HBA
   sudo chown postgres:postgres "$PG_ETC/pg_hba.conf"
   sudo chmod 0640 "$PG_ETC/pg_hba.conf"
   DB_UNIT="postgresql@$PG_VER-agents.service"
+  sudo systemctl daemon-reload         # postgresql-common regenerates the cluster's unit settings
   sudo systemctl restart "$DB_UNIT"    # pick up the settings; apply stops it again if on demand
   SVC_RUN config set service.db_unit "$DB_UNIT" >/dev/null
   SVC_RUN config set db.connections.agents "host=127.0.0.1 port=$AGENTS_PG_PORT dbname=agents" >/dev/null
@@ -332,8 +333,12 @@ fi
 
 # --- the apply helper: units, firewall, enable/restart (root, no arguments) ----------------------
 APPLY=/usr/local/sbin/sah-agents-apply
-sed -e "s|@SVC_ETC@|$SVC_ETC|g" -e "s|@SVC_APP@|$SVC_APP|g" "$HERE/scripts/sah-agents-apply" \
-  | sudo install -o root -g root -m 0755 /dev/stdin "$APPLY"
+# Fill in the paths in a temporary file, then install that: some sudo versions don't pass a
+# pipe through to the command as its standard input file.
+APPLY_TMP="$(mktemp)"
+sed -e "s|@SVC_ETC@|$SVC_ETC|g" -e "s|@SVC_APP@|$SVC_APP|g" "$HERE/scripts/sah-agents-apply" > "$APPLY_TMP"
+sudo install -o root -g root -m 0755 "$APPLY_TMP" "$APPLY"
+rm -f "$APPLY_TMP"
 
 # Let the admin user start and stop exactly these units, and run the apply helper
 # (sah-agents up/down/session/apply, through your launcher or the AAH hub).
