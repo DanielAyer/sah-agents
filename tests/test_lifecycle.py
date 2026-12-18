@@ -48,6 +48,23 @@ class LifecycleTest(unittest.TestCase):
         self.cfg["service"]["firewall"] = False
         self.assertNotIn("sah-agents-firewall.service", lifecycle.units(self.cfg))
 
+    def test_agents_postgres_instance_starts_before_agents(self):
+        # An instance unit has no unit file of its own; its template does.
+        self.cfg["service"]["db_unit"] = "postgresql@18-agents.service"
+        self.assertNotIn("postgresql@18-agents.service", lifecycle.units(self.cfg))
+        os.environ["FAKE_UNITS"] += " postgresql@.service"
+        us = lifecycle.units(self.cfg)
+        self.assertIn("postgresql@18-agents.service", us)
+        self.assertLess(us.index("postgresql@18-agents.service"), us.index("sah-agent@simon.service"))
+
+    def test_agents_postgres_starts_before_the_agents(self):
+        self.cfg["service"]["db_unit"] = "postgresql@18-agents.service"
+        self.assertNotIn("postgresql@18-agents.service", lifecycle.units(self.cfg))
+        os.environ["FAKE_UNITS"] += " postgresql@18-agents.service"
+        us = lifecycle.units(self.cfg)
+        self.assertLess(us.index("postgresql@18-agents.service"),
+                        us.index("sah-agent@simon.service"))
+
     def test_extra_units_only_if_installed(self):
         self.cfg["service"]["extra_units"] = ["aah-hub.service"]
         self.assertNotIn("aah-hub.service", lifecycle.units(self.cfg))

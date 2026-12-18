@@ -33,8 +33,11 @@ def systemctl() -> str:
 
 
 def _unit_exists(unit: str) -> bool:
-    r = subprocess.run([systemctl(), "list-unit-files", unit], capture_output=True, text=True)
-    return unit in r.stdout
+    """Is the unit installed? Ask systemd whether it loads: works for instances of
+    templates (postgresql@18-agents.service) and for any user, unlike searching unit files."""
+    r = subprocess.run([systemctl(), "show", "-p", "LoadState", "--value", unit],
+                       capture_output=True, text=True)
+    return r.stdout.strip() == "loaded"
 
 
 def units(cfg: dict) -> list[str]:
@@ -104,9 +107,16 @@ def active(unit_list: list[str]) -> dict[str, str]:
 
 def up(cfg: dict) -> int:
     us = units(cfg)
+    db_unit = cfg["service"].get("db_unit", "")
+    if db_unit and db_unit not in us:
+        print(f"MISSING {db_unit}: the agents' Postgres isn't installed (install.sh --service)",
+              file=sys.stderr)
     rc = _ctl("start", us)
     for u, s in active(us).items():
         print(f"{'up  ' if s == 'active' else s[:4]:4} {u}")
+        if s == "failed":
+            print(f"     why: journalctl -u {u} -n 20", file=sys.stderr)
+            rc = rc or 1
     return rc
 
 

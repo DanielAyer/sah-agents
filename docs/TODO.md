@@ -2,6 +2,7 @@
 
 ## Next
 - [ ] **cal: to-do lists.** cal is your personal scheduler *and* task manager: add, list, complete, reorder and delete tasks (with due dates and lists), next to the calendar.
+- [ ] **Integrate better error handling**: every step that can fail says what failed and where to look (as `sah-agents up` now does for units that don't start), instead of failing silently or deep in a log.
 - [ ] **Investigate and improve agent switching commands**: how you address, switch between and release agents by voice (names, sticky targets, "<name> out", sound-alikes, the new "computer" commands).
 
 ## Guide

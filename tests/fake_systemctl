@@ -4,6 +4,10 @@ echo "$*" >> "$FAKE_LOG"
 verb="$1"; shift
 case "$verb" in
   list-unit-files) for u in $FAKE_UNITS; do [[ "$u" == "$1" ]] && echo "$u enabled"; done; exit 0 ;;
+  show) unit="${*: -1}"; state=not-found
+        template="${unit%%@*}@.${unit##*.}"          # an instance loads when its template exists
+        for u in $FAKE_UNITS; do [[ "$u" == "$unit" || ( "$unit" == *@* && "$u" == "$template" ) ]] && state=loaded; done
+        echo "$state"; exit 0 ;;
   start)  for u in "$@"; do touch "$FAKE_STATE/$u"; done ;;
   stop)   for u in "$@"; do rm -f "$FAKE_STATE/$u"; done ;;
   is-active) rc=0; for u in "$@"; do if [[ -e "$FAKE_STATE/$u" ]]; then echo active; else echo inactive; rc=3; fi; done; exit $rc ;;
