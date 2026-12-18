@@ -118,6 +118,45 @@ class CalTest(unittest.TestCase):
                  AIMessage("Nothing."))
         self.assertEqual(self.tool_output(), "Nothing scheduled.")
 
+    def test_todo_lists(self):
+        with self.cal.db.pool.connection() as conn:
+            conn.execute("delete from cal_test.tasks")
+        self.say("add milk and eggs to groceries",
+                 call("add_task", title="Milk", list_name="Groceries"), AIMessage("Added."))
+        self.assertIn("Added to groceries: [", self.tool_output())       # list made on the fly
+        self.say("x", call("add_task", title="Eggs", list_name="groceries"), AIMessage("Added."))
+        self.say("x", call("add_task", title="File taxes", due="2026-12-31"), AIMessage("Added."))
+        self.assertIn("File taxes, due Thu Dec 31, all day", self.tool_output())
+        self.say("x", call("add_task", title="Call the bank", due="2026-12-21T10:00"),
+                 AIMessage("Added."))
+        self.assertIn("due Mon Dec 21, 10 AM", self.tool_output())
+
+        self.say("what lists?", call("list_task_lists"), AIMessage("Two."))
+        self.assertEqual(self.tool_output(), "groceries: 2 open, 0 done; to-do: 2 open, 0 done")
+        self.say("groceries?", call("list_tasks", list_name="groceries"), AIMessage("Milk, eggs."))
+        listed = self.tool_output()
+        self.assertTrue(listed.startswith("groceries: [") and listed.index("Milk") < listed.index("Eggs"))
+        ids = {t["title"]: t["id"] for t in self.cal.db.tasks()}
+
+        self.say("eggs first", call("move_task", task_id=ids["Eggs"], position=1), AIMessage("Done."))
+        self.assertEqual([t["title"] for t in self.cal.db.tasks("groceries")], ["Eggs", "Milk"])
+        self.say("got milk", call("complete_task", task_id=ids["Milk"]), AIMessage("Done."))
+        self.assertEqual([t["title"] for t in self.cal.db.tasks("groceries")], ["Eggs"])
+        self.assertEqual(len(self.cal.db.tasks("groceries", include_done=True)), 2)
+        self.say("oops", call("reopen_task", task_id=ids["Milk"]), AIMessage("Reopened."))
+        self.assertEqual(len(self.cal.db.tasks("groceries")), 2)
+
+        self.say("taxes go on work", call("update_task", task_id=ids["File taxes"], list_name="work",
+                                          clear_due=True), AIMessage("Moved."))
+        t = self.cal.db.get_task(ids["File taxes"])
+        self.assertEqual((t["list"], t["due_at"]), ("work", None))
+
+        self.say("delete eggs", call("delete_task", task_id=ids["Eggs"]), AIMessage("Sure?"))
+        self.assertIn("Ask the user to confirm", self.tool_output())
+        self.assertIsNotNone(self.cal.db.get_task(ids["Eggs"]))
+        self.say("yes", call("delete_task", task_id=ids["Eggs"], confirmed=True), AIMessage("Deleted."))
+        self.assertIsNone(self.cal.db.get_task(ids["Eggs"]))
+
     def test_bad_times_are_refused(self):
         self.say("x", call("add_event", title="Backwards", start="2026-12-08T14:00",
                            end="2026-12-08T13:00"), AIMessage("Check the times?"))
@@ -170,6 +209,7 @@ class LeastPrivilegeSetupTest(unittest.TestCase):
             CalendarDB(pool, "cal_lp").setup()        # and again (idempotent)
             with pool.connection() as conn:
                 self.assertEqual(conn.execute("select count(*) from cal_lp.events").fetchone()[0], 0)
+                self.assertEqual(conn.execute("select count(*) from cal_lp.tasks").fetchone()[0], 0)
         finally:
             pool.close()
             with connect(PG, autocommit=True) as admin:

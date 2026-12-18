@@ -15,7 +15,7 @@ All agents share one Ollama model (qwen3:8b) and differ only in their prompts an
 | Name | What it does |
 | --- | --- |
 | `simon` | Router. Speak `<agent>, <task>` and simon forwards the task to that agent, which answers you directly. Also keeps a mailbox of messages left for you. |
-| `cal` | Scheduler and personal assistant (scheduling tools only, for now). Keeps your calendar in Postgres on nidavellir. |
+| `cal` | Scheduler and personal assistant. Keeps your calendar and to-do lists in Postgres on nidavellir. |
 
 Names are lowercase by convention; SaH only allows `a-z`, `0-9` and `-`.
 
@@ -52,11 +52,16 @@ Set the phone's destination to **simon** once, then:
 | "what's on Friday?" | lists that day's events |
 | "move the dentist to 4" | finds the event and moves it, keeping its length |
 | "cancel lunch" | reads the event back and asks; deletes only after you say yes |
+| "add milk to my groceries list" | adds a task; the list is made if it's new |
+| "what's on my to-do list?" / "what lists do I have?" | reads the open tasks, in order / the lists with counts |
+| "done with milk" / "actually, not done" | marks it done / reopens it |
+| "put taxes at the top" / "move taxes to the work list, no due date" | reorders / changes a task |
+| "delete eggs" | reads it back and asks first, like events |
 
-- **Where the calendar lives:** `<schema>.events` (default `calendar.events`) on the `[cal].db` connection, which is nidavellir by default. cal creates the table on first start. If its database role can't create tables there, run `docs/cal.sql` on that database yourself.
+- **Where it all lives:** `<schema>.events` and `<schema>.tasks` (default `calendar.events` and `calendar.tasks`) on the `[cal].db` connection, which is nidavellir by default. cal creates the tables on start. Tasks have a list name (default "to-do"), an order, an optional due date or time, notes, and a done time. If its database role can't create tables there, run `docs/cal.sql` on that database yourself.
 - **Dates:** each turn cal is shown the next 14 dates with their weekdays (`cal.strip_days`), so "next Tuesday" resolves to the right day even on a small model. If the day or time is unclear, it asks.
 - **Time zone:** times are stored with their zone and spoken in `guide.timezone`, or the system's if that's empty.
-- **Not yet:** proactive reminders, and any tools beyond scheduling.
+- **Not yet:** proactive reminders, and asking other agents.
 - Before cal can start, set the connection: `sah-agents config set db.connections.nidavellir postgresql://dan@nidavellir/dan`.
 
 **Messages for you.** Any agent or script can leave you a message in either of two ways:

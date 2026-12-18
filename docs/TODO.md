@@ -1,7 +1,9 @@
 # TODO
 
 ## Next
-- [ ] **cal: to-do lists.** cal is your personal scheduler *and* task manager: add, list, complete, reorder and delete tasks (with due dates and lists), next to the calendar.
+- [x] **cal: to-do lists.** cal is your personal scheduler *and* task manager: add, list, complete, reorder and delete tasks (with due dates and lists), next to the calendar.
+- [ ] **cal asks other agents**: cal can send a request to agents on an allowed list (set by you in the config; cal can't change it) and get the answer back, instead of the answer going to you.
+- [ ] **fu: nott**, a scheduler that sends an agent a message at a set time or on a repeat ("every weekday 7 am, cal: read me today's schedule"); the answer goes to you or back to whoever asked.
 - [ ] **Integrate better error handling**: every step that can fail says what failed and where to look (as `sah-agents up` now does for units that don't start), instead of failing silently or deep in a log.
 - [ ] **Investigate and improve agent switching commands**: how you address, switch between and release agents by voice (names, sticky targets, "<name> out", sound-alikes, the new "computer" commands).
 
