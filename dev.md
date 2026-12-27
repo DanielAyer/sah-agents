@@ -1,12 +1,12 @@
 ---
 component: sah-agents
 contract: 1
-needs: switchboard-at-home@1, phone@1
+needs: switchboard-at-home@1, aah_mobile@1
 updated: 2026-12-27
 ---
 # sah-agents: development context
 
-**Start here.** Clone `stt-tts`, `switchboard-at-home`, `sah-agents` and `agents_at_home` from github.com/DanielAyer side by side. Run `python3 agents_at_home/dev/devctx.py load sah-agents` and read its output. It includes this file and the working rules.
+**Start here.** Clone `agents_at_home` from github.com/DanielAyer, then the other repos listed in its `dev/system.md`, all side by side. Run `python3 agents_at_home/dev/devctx.py load sah-agents` and read its output. It includes this file and the working rules.
 
 ## 1. Now
 
@@ -136,7 +136,7 @@ cal's tables, on the connection named by `[cal].db`: `<schema>.events` (`id, tit
 | switchboard-at-home | stem signals; first in, first out delivery (a notice plays before the reply it precedes) | `simon.on_stem`, `simon` forward step |
 | switchboard-at-home | streamed text replies; audio passed through (the chirp) | `runner.ReplyStream`, `send_audio` |
 | switchboard-at-home | the `sah` launcher's `PYTHONPATH` line, to find the code | `install.sh` |
-| phone | kind `user`; memo metadata; the mic reopening when a message ends | `simon.handle`, `simon.check_presence` |
+| aah_mobile | kind `user`; memo metadata; the mic reopening when a message ends | `simon.handle`, `simon.check_presence` |
 
 The services run a **copy** of switchboard-at-home's code in `/opt/sah-agents/vendor`, taken at install. After its protocol or client changes, run `./install.sh --service` again. The installer looks for that code in `SAH_PATH`, then the installed `sah`, then `../switchboard-at-home`, so an old installed `sah` wins over a new checkout.
 
