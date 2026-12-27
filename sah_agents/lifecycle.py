@@ -9,7 +9,7 @@
 "Everything local" is, in start order: the agent firewall (if service.firewall),
 Ollama (if it's the model server and runs on this machine), the agents' Postgres
 (service.db_unit), and each agent in
-service.agents, then service.extra_units (e.g. the AAH hub). With service.autostart = false (on demand) none of them start at
+service.agents, then service.extra_units (e.g. the at_home web hub). With service.autostart = false (on demand) none of them start at
 boot. The installer lets your user start and stop exactly these units without
 sudo (a polkit rule); without that rule the commands fall back to sudo.
 """

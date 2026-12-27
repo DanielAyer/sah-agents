@@ -3,7 +3,7 @@
 # then enable/disable, restart what's running, and stop agents no longer listed.
 #
 # Installed root-owned by install.sh --service; takes no arguments. Your user may run it
-# without a password through polkit (pkexec), which is how 'sah-agents apply' and the AAH
+# without a password through polkit (pkexec), which is how 'sah-agents apply' and the web
 # hub apply changes. Every value it renders is checked first (sah_agents/validate.py), so a
 # config edit can't smuggle a directive into a unit.
 set -euo pipefail

@@ -66,13 +66,13 @@ class LifecycleTest(unittest.TestCase):
                         us.index("sah-agent@simon.service"))
 
     def test_extra_units_only_if_installed(self):
-        self.cfg["service"]["extra_units"] = ["aah-hub.service"]
-        self.assertNotIn("aah-hub.service", lifecycle.units(self.cfg))
-        os.environ["FAKE_UNITS"] += " aah-hub.service"
-        self.assertEqual(lifecycle.units(self.cfg)[-1], "aah-hub.service")
-        os.environ["SAH_AGENTS_KEEP"] = "aah-hub.service"
+        self.cfg["service"]["extra_units"] = ["at-home-hub.service"]
+        self.assertNotIn("at-home-hub.service", lifecycle.units(self.cfg))
+        os.environ["FAKE_UNITS"] += " at-home-hub.service"
+        self.assertEqual(lifecycle.units(self.cfg)[-1], "at-home-hub.service")
+        os.environ["SAH_AGENTS_KEEP"] = "at-home-hub.service"
         try:
-            self.assertNotIn("aah-hub.service", lifecycle.units(self.cfg))
+            self.assertNotIn("at-home-hub.service", lifecycle.units(self.cfg))
         finally:
             os.environ.pop("SAH_AGENTS_KEEP")
 

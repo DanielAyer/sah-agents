@@ -1,12 +1,12 @@
 ---
 component: sah-agents
-contract: 1
+contract: 2
 needs: switchboard-at-home@1, aah_mobile@1
 updated: 2026-12-27
 ---
 # sah-agents: development context
 
-**Start here.** Clone `agents_at_home` from github.com/DanielAyer, then the other repos listed in its `dev/system.md`, all side by side. Run `python3 agents_at_home/dev/devctx.py load sah-agents` and read its output. It includes this file and the working rules.
+**Start here.** Clone `at_home` from github.com/DanielAyer, then the other repos listed in its `dev/system.md`, all side by side. Run `python3 at_home/dev/devctx.py load sah-agents` and read its output. It includes this file and the working rules.
 
 ## 1. Now
 
@@ -106,7 +106,7 @@ Changes to agents, limits, networks or connections take effect only after `apply
 | --- | --- |
 | Units, in start order | `sah-agents-firewall`, `ollama`, `postgresql@<version>-agents`, `sah-agent@<name>`, then `service.extra_units` |
 | Start | on demand. Nothing at boot unless `service.autostart` is on |
-| Admin account | `aah_user`: owns the config, guide, definitions and inbox. May start and stop these units and any `aah-*.service`, and run `apply` |
+| Admin account | `aah_user`: owns the config, guide, definitions and inbox. May start and stop these units and any `at-home-*.service`, and run `apply` |
 | Service account | `sah-agents`: runs every agent; reads the config; writes only `/var/lib/sah-agents` |
 | Direct command | `/opt/sah-agents/bin/sah-agents`, for programs already running as `aah_user` |
 | Config, guide, definitions | `/etc/sah-agents/config.toml`, `guide/`, `agents.d/` |
@@ -115,7 +115,7 @@ Changes to agents, limits, networks or connections take effect only after `apply
 
 <!-- check: install.sh :: SAH_AGENTS_ADMIN:-aah_user -->
 <!-- check: install.sh :: ^DIRECT=/opt/sah-agents/bin/sah-agents -->
-<!-- check: install.sh :: \^aah-\[a-z0-9-\]\+ -->
+<!-- check: install.sh :: \^at-home-\[a-z0-9-\]\+ -->
 <!-- check: sah_agents/config.py :: "inbox": "/srv/agents-at-home/inbox" -->
 <!-- check: sah_agents/config.py :: "agents": "host=127\.0\.0\.1 port=5433 dbname=agents" -->
 
@@ -126,6 +126,7 @@ cal's tables, on the connection named by `[cal].db`: `<schema>.events` (`id, tit
 
 ### Changes
 
+- **2** (2026-12-27): `aah_user` may manage `at-home-*.service` instead of `aah-*.service`. Consumers: name such units `at-home-…`. aah_mobile is not affected.
 - **1** (2026-12-27): first written contract.
 
 ## 3. Depends on

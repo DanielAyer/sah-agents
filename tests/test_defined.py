@@ -129,7 +129,7 @@ class ValidateTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             firewall.render(cfg)
         cfg = config.defaults()
-        cfg["service"]["extra_units"] = ["aah-hub.service", "x.service\n"]
+        cfg["service"]["extra_units"] = ["at-home-hub.service", "x.service\n"]
         with self.assertRaises(ValueError):
             validate(cfg)
 

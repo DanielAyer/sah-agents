@@ -3,7 +3,7 @@
 Built-in: write a module with an Agent subclass and list it in BUILTIN.
 
 Defined: a TOML file per agent in the agents directory ([service].agents_dir, by
-default "agents.d" next to the config file), usually written by the AAH hub:
+default "agents.d" next to the config file), usually written by the at_home web hub:
 
     name = "eitri"
     description = "Builder: databases, tables, CSV imports."

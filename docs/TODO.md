@@ -27,7 +27,7 @@
 - [ ] cal: proactive reminders (through simon's mailbox, or straight to the phone).
 - [ ] cal: a local copy or time window of the calendar, if the overhead of going to nidavellir every turn shows up.
 - [ ] cal: personal-assistant tools, added as they're needed.
-- [x] **Agents defined as role + tool packs** (`agents.d/*.toml`), made in the AAH hub.
+- [x] **Agents defined as role + tool packs** (`agents.d/*.toml`), made in the at_home web hub.
 - [x] **eitri**: builder, from the `dbbuilder` pack (databases, tables from schema files, CSV imports; confirms first).
 - [ ] dbbuilder: changes that remove things (drop, delete, alter column), each behind a stronger confirmation.
 - [ ] dbbuilder: infer a schema from a CSV and propose it for a yes.

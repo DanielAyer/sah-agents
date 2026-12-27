@@ -175,7 +175,7 @@ if ! id "$SVC_USER" >/dev/null 2>&1; then
   echo "Created system user $SVC_USER"
 fi
 
-# --- admin user: owns the config, runs the AAH hub, may start/stop/apply ---------------------
+# --- admin user: owns the config, runs the web hub, may start/stop/apply ---------------------
 if ! id "$ADMIN" >/dev/null 2>&1; then
   sudo useradd --system --create-home --home-dir "$ADMIN_HOME" --shell /usr/sbin/nologin "$ADMIN"
   echo "Created admin user $ADMIN (you act as it with sudo; the 'sah-agents' launcher does that)"
@@ -290,7 +290,7 @@ HBA
 fi
 
 # --- agent definitions and the inbox ---------------------------------------------------------
-# Agents defined as role + tool packs (the AAH hub writes these): the admin user edits, agents read.
+# Agents defined as role + tool packs (the web hub writes these): the admin user edits, agents read.
 sudo mkdir -p "$SVC_ETC/agents.d"
 sudo chown "$ADMIN:$SVC_USER" "$SVC_ETC/agents.d"
 sudo chmod 0750 "$SVC_ETC/agents.d"
@@ -341,16 +341,16 @@ sudo install -o root -g root -m 0755 "$APPLY_TMP" "$APPLY"
 rm -f "$APPLY_TMP"
 
 # Let the admin user start and stop exactly these units, and run the apply helper
-# (sah-agents up/down/session/apply, through your launcher or the AAH hub).
+# (sah-agents up/down/session/apply, through your launcher or the web hub).
 if [[ -d /etc/polkit-1/rules.d ]]; then
   sudo tee /etc/polkit-1/rules.d/50-sah-agents.rules >/dev/null <<POLKIT
 // Written by sah-agents install.sh --service: lets $ADMIN start/stop the agents, Ollama,
-// the agents' Postgres, the agent firewall and AAH services, and run $APPLY, without a password.
+// the agents' Postgres, the agent firewall and at_home services, and run $APPLY, without a password.
 polkit.addRule(function(action, subject) {
   if (subject.user != "$ADMIN") return polkit.Result.NOT_HANDLED;
   if (action.id == "org.freedesktop.systemd1.manage-units") {
     var unit = action.lookup("unit"), verb = action.lookup("verb");
-    if (unit && (/^sah-agent@[a-z0-9-]+\.service\$/.test(unit) || /^aah-[a-z0-9-]+\.service\$/.test(unit) ||
+    if (unit && (/^sah-agent@[a-z0-9-]+\.service\$/.test(unit) || /^at-home-[a-z0-9-]+\.service\$/.test(unit) ||
                  unit == "ollama.service" || unit == "sah-agents-firewall.service" ||
                  unit == "${DB_UNIT:-none}") &&
         (verb == "start" || verb == "stop" || verb == "restart")) {

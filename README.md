@@ -219,7 +219,7 @@ Each service adds its own cgroup to its set as it starts, so the rules follow it
 
 | Account | Runs | Can |
 | --- | --- | --- |
-| `aah_user` (admin) | the AAH hub; the CLI when you manage the agents | own the config, guide, `agents.d` and inbox; start/stop the agents and run the apply helper (polkit); run `check` as the service user (sudoers, one fixed helper) |
+| `aah_user` (admin) | the at_home web hub; the CLI when you manage the agents | own the config, guide, `agents.d` and inbox; start/stop the agents and run the apply helper (polkit); run `check` as the service user (sudoers, one fixed helper) |
 | `sah-agents` (service) | every agent | read the config, guide and inbox; its own state in `/var/lib/sah-agents` |
 | you | nothing of the agents' | act as `aah_user` with sudo: your `sah-agents` command does that (`sudo -u aah_user /opt/sah-agents/bin/sah-agents ...`) |
 
@@ -252,7 +252,7 @@ The store and checkpointer live on `db.store`, which is `agents` by default.
 
 ## Adding an agent
 
-**Without code: a role plus tool packs.** Define it in the AAH hub (Agents tab), or by hand as `/etc/sah-agents/agents.d/<name>.toml`:
+**Without code: a role plus tool packs.** Define it in the at_home web hub (Agents tab), or by hand as `/etc/sah-agents/agents.d/<name>.toml`:
 
 ```toml
 name = "eitri"

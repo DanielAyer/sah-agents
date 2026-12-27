@@ -94,7 +94,7 @@ DEFAULTS: dict[str, Any] = {
         "agents_dir": "",
         # Files you hand to agents (CSV data, schema files): you write, agents read.
         "inbox": "/srv/agents-at-home/inbox",
-        # Other units started and stopped with the agents (e.g. the AAH hub).
+        # Other units started and stopped with the agents (e.g. the at_home web hub).
         "extra_units": [],
         # The agents' Postgres cluster's unit, e.g. "postgresql@16-agents.service"
         # (set by install.sh --service; started before the agents, on demand).
